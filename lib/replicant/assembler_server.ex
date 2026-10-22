@@ -33,8 +33,8 @@ defmodule Replicant.AssemblerServer do
 
   @doc """
   Open the drop-set tracking window for a table BEFORE the reader captures LW
-  (spec §2 R1). The reply is DEFERRED while the assembler-local in-flight estimate
-  (frontier − last applied LSN) exceeds max_inflight_lag ÷ 2 — the pacing gate
+  (spec §2 R1). The reply is DEFERRED while retained transaction/batch payloads
+  exceed max_inflight_lag ÷ 2 — the pacing gate
   (spec §4 R2): stream drain gets priority, chunks fill idle capacity.
 
   Replies `{:ok, epoch}` — the window GENERATION the reader now operates under. The
@@ -239,6 +239,15 @@ defmodule Replicant.AssemblerServer do
   # Post-halt: drop WAL. The pipeline teardown (Supervisor.halt) is in flight and
   # will terminate this process; reprocessing here would be wasted and unsafe.
   @impl true
+  def handle_cast({:message, message, bytes, from, {epoch, total_bytes, total_messages}}, state) do
+    {:noreply, state} = handle_cast({:message, message, bytes, from}, state)
+
+    unless state.halted,
+      do: send(from, {:assembler_processed, epoch, total_bytes, total_messages})
+
+    {:noreply, state}
+  end
+
   def handle_cast({:message, _message, _bytes, _from}, %{halted: true} = state) do
     {:noreply, state}
   end
@@ -246,17 +255,11 @@ defmodule Replicant.AssemblerServer do
   def handle_cast({:message, message, bytes, from}, state) do
     state = %{state | conn_pid: from}
 
-    # Append the change (handle_message) BEFORE accounting its WAL bytes + running the spill trigger
-    # (observe_bytes → maybe_spill): a change that crosses the RAM bound must be in the buffer when
-    # maybe_spill flushes, else it stays resident + unaccounted and a single row > max_inflight_lag
-    # never spills (CV2). Only a non-terminal {:ok, asm} carries a live buffer to account.
-    #
-    # Report the net bytes held on disk after any append, abort, or flush. The
-    # Connection subtracts these bytes from its in-flight lag estimate.
+    # Account after appending so a threshold-crossing change is included in any spill.
+    # Processing credits are returned only after synchronous sink work completes.
     result = account_after_handle(Assembler.handle_message(state.asm, message), bytes)
-    {:noreply, new_state} = dispatch(result, from, state)
-    report_spill_change(state, new_state)
-    {:noreply, new_state}
+    {:noreply, state} = dispatch(result, from, state)
+    {:noreply, if(state.halted, do: state, else: release_capacity(state))}
   end
 
   # The Connection seeds the lib-mode watermark from its connect-time store read, before streaming.
@@ -334,7 +337,6 @@ defmodule Replicant.AssemblerServer do
   def handle_call(:reset_replication, _from, state) do
     state = cancel_batch_timer(state)
     {:noreply, new_state} = finish_reset(state, Assembler.reset_replication(state.asm))
-    report_spill_change(state, new_state)
     {:reply, :ok, new_state}
   end
 
@@ -450,8 +452,24 @@ defmodule Replicant.AssemblerServer do
   # Account WAL bytes + run the spill trigger AFTER the change is appended (CV2). Only a non-terminal
   # {:ok, asm} carries a resident buffer worth accounting; every terminal result already delivered or
   # deleted its buffer, so its trivial frame bytes are skipped.
-  defp account_after_handle({:ok, asm}, bytes), do: {:ok, Assembler.observe_bytes(asm, bytes)}
+  defp account_after_handle({:ok, asm}, bytes) do
+    asm = Assembler.observe_bytes(asm, bytes)
+    check_buffer({:ok, asm}, asm)
+  end
+
+  defp account_after_handle({:buffered, asm} = result, _bytes), do: check_buffer(result, asm)
   defp account_after_handle(result, _bytes), do: result
+
+  defp check_buffer(result, asm) do
+    limit = asm.max_inflight_lag || Replicant.Connection.default_max_inflight_lag()
+
+    cond do
+      asm.spill_fault != nil -> {:halt, asm.spill_fault, asm}
+      Assembler.buffered_bytes(asm) <= limit -> result
+      asm.batch_txns != [] -> {:flush, :max_buffer_bytes, asm}
+      true -> {:halt, %Replicant.Error{reason: :buffer_limit_exceeded}, asm}
+    end
+  end
 
   defp dispatch({:ok, asm}, _from, state), do: {:noreply, %{state | asm: asm}}
 
@@ -551,6 +569,14 @@ defmodule Replicant.AssemblerServer do
 
   defp dispatch({:halt, reason, halted_asm}, _from, state) do
     state = cancel_batch_timer(state)
+    if match?(%Error{reason: :buffer_limit_exceeded}, reason) do
+      Telemetry.event(
+        [:replicant, :buffer, :exhausted],
+        %{byte_size: Assembler.buffered_bytes(halted_asm)},
+        %{slot_name: state.slot_name, reason: :buffer_limit_exceeded}
+      )
+    end
+
     asm = Assembler.reset_replication(halted_asm)
     Replicant.Supervisor.halt(state.slot_name, reason)
     {:noreply, %{state | asm: asm, halted: true}}
@@ -559,9 +585,7 @@ defmodule Replicant.AssemblerServer do
   @impl true
   def handle_info({:timeout, ref, :batch_timeout}, %{batch_timer: ref, halted: false} = state)
       when is_reference(ref) do
-    {:noreply, new_state} = do_flush(%{state | batch_timer: nil}, :max_delay_ms)
-    report_spill_change(state, new_state)
-    {:noreply, new_state}
+    do_flush(%{state | batch_timer: nil}, :max_delay_ms)
   end
 
   def handle_info(_other, state), do: {:noreply, state}
@@ -578,13 +602,6 @@ defmodule Replicant.AssemblerServer do
 
   defp finish_reset(state, asm), do: {:noreply, %{state | asm: asm}}
 
-  defp report_spill_change(%{asm: before}, %{asm: updated, conn_pid: pid})
-       when is_pid(pid) and before.spilled_total != updated.spilled_total do
-    send(pid, {:spilled_bytes, updated.spilled_total})
-  end
-
-  defp report_spill_change(_before, _after), do: :ok
-
   # Flush the open batch: write ONE checkpoint at the batch's highest LSN and ack it. A write
   # fault halts fail-closed (buffer discarded, no ack). `:empty` (a stale timer with no open
   # batch) is a no-op. `conn_pid` is the Connection captured from the last {:message, ...} cast —
@@ -596,7 +613,8 @@ defmodule Replicant.AssemblerServer do
     case Assembler.flush_batch(state.asm, reason) do
       {:ok, lsn, asm} ->
         send(state.conn_pid, {:sink_committed, lsn})
-        {:noreply, %{state | asm: asm}}
+        {:noreply, state} = dispatch(check_buffer({:ok, asm}, asm), state.conn_pid, state)
+        {:noreply, if(state.halted, do: state, else: release_capacity(state))}
 
       {:error, error, asm} ->
         Replicant.Supervisor.halt(state.slot_name, error)
@@ -856,16 +874,10 @@ defmodule Replicant.AssemblerServer do
   defp release_deferred(%{deferred_drain: {from, _, _}}, reply), do: GenServer.reply(from, reply)
   defp release_deferred(_state, _reply), do: :ok
 
-  # The pacing gate (spec §4 R2): assembler-local in-flight estimate vs max_inflight_lag ÷ 2 —
-  # stream drain gets priority, chunks fill idle capacity. The in-flight base is
-  # `max(last_applied, floor_lsn)`, NOT last_applied alone: `frontier` is seeded from ABSOLUTE
-  # wal_end LSNs (large — e.g. 1e9), but `last_applied` is 0 until the first commit, so on a fresh
-  # slot / idle DB `frontier − 0` is astronomically larger than max_inflight_lag ÷ 2 and the window
-  # would be paced open indefinitely (backfill never starts). Before any commit, "applied" is the
-  # backfill's consistent-point floor (`floor_lsn`, from {:snapshot_floor}). Same fresh-slot
-  # large-absolute-LSN class the batching span-cap base fixed via max(lib_checkpoint, stream_floor).
-  defp paced?(%{window: %{frontier: f}, last_applied: a, floor_lsn: floor, asm: asm}) do
+  # Let retained stream work drain before opening another snapshot window.
+  # Unrelated WAL-position gaps must never strand the reader.
+  defp paced?(%{asm: asm}) do
     max_lag = asm.max_inflight_lag || Replicant.Connection.default_max_inflight_lag()
-    f - max(a, floor) > div(max_lag, 2)
+    Assembler.buffered_bytes(asm) > div(max_lag, 2)
   end
 end

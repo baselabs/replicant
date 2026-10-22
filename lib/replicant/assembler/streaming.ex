@@ -75,7 +75,8 @@ defmodule Replicant.Assembler.Streaming do
         Map.update(counts, sx, 1, &(&1 + 1))
       end)
 
-    %{buf | changes: [], resident_bytes: 0, spilled_by_subxid: by_subxid}
+    resident_bytes = Enum.reduce(buf.messages, 0, fn message, n -> n + :erlang.external_size(message) end)
+    %{buf | changes: [], resident_bytes: resident_bytes, spilled_by_subxid: by_subxid}
   end
 
   defp record_spill(asm, top, buf, handle, wrote) do

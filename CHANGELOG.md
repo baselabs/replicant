@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Pace replication intake using queued payload bytes and message counts.
+
 ### Fixed
 
 - Keep append-log slot acknowledgments at the delivered checkpoint when a batch
