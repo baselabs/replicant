@@ -81,7 +81,8 @@ defmodule Replicant.Assembler.Batch do
       Assembler.reset(asm)
       | batch_count: count,
         pending_lsn: lsn,
-        batch_txns: [txn | asm.batch_txns]
+        batch_txns: [txn | asm.batch_txns],
+        batch_bytes: asm.batch_bytes + :erlang.external_size(txn)
     }
 
     maybe_trip_batch(count, lsn, Assembler.retain_committed_spill(asm, spill))

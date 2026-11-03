@@ -430,11 +430,6 @@ defmodule Replicant.IncrementalSnapshotTest do
       pause_snapshot_windows(slot, "public.inc_nopk_c")
       start_incremental(slot, "incnopkc_pub", chunk_rows: 500, max_pending_chunks: 4)
 
-      # A CONTINUOUS writer: the keyless path has NO drop-set, so ANY concurrent write taints the
-      # whole read → redo. After @max_table_attempts (3) the reader halts :snapshot_table_contended
-      # (spec §6.4), emitting :chunk_retried on each redo (spec §9 "no silent re-read loops").
-      {writer, go} = start_writer(fn w, n -> update_random_nopk(w, n, "inc_nopk_c") end)
-
       # Every attempt must contain a delivered write. A tight writer alone can leave a
       # quiescent gap long enough for the whole read to succeed, so waiting longer cannot
       # make a contention halt inevitable.
@@ -449,7 +444,6 @@ defmodule Replicant.IncrementalSnapshotTest do
         refute_received {:snapshot_retried, "public.inc_nopk_c"}
         refute backfill_complete?()
       after
-        stop_writer(writer, go)
         detach(failed)
         detach(retried)
       end

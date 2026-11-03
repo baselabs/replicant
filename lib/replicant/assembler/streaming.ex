@@ -17,6 +17,26 @@ defmodule Replicant.Assembler.Streaming do
 
   alias Messages.{Message, StreamAbort, StreamCommit, StreamStart, StreamStop}
 
+  # Wire bytes are charged once after appending. Separate row/message counters let
+  # spilling release only row payloads and aborts release exactly the discarded tail.
+  def account_bytes(buf, top, bytes) do
+    {subxid, kind} = latest_entry(buf, top)
+    counters = Map.update(Map.fetch!(buf, kind), subxid, bytes, &(&1 + bytes))
+
+    buf
+    |> Map.put(kind, counters)
+    |> Map.put(:byte_size, buf.byte_size + bytes)
+    |> Map.put(:resident_bytes, buf.resident_bytes + bytes)
+  end
+
+  defp latest_entry(%{changes: [{sx, change} | _], messages: [msg | _]}, _top) do
+    if change.ordinal > msg.ordinal, do: {sx, :change_bytes}, else: {msg.xid, :message_bytes}
+  end
+
+  defp latest_entry(%{changes: [{sx, _} | _]}, _top), do: {sx, :change_bytes}
+  defp latest_entry(%{messages: [msg | _]}, _top), do: {msg.xid, :message_bytes}
+  defp latest_entry(_buf, top), do: {top, :change_bytes}
+
   # --- aggregate-resident spill (spec §5) ---
 
   # Aggregate-resident spill (spec §5): keep total in-memory reassembly ≈ max_inflight_lag. When the
@@ -30,14 +50,34 @@ defmodule Replicant.Assembler.Streaming do
     resident_total = Enum.reduce(streams, 0, fn {_xid, b}, acc -> acc + b.resident_bytes end)
 
     cond do
-      resident_total <= (bound || 0) -> {:ok, asm}
-      map_size(streams) == 0 -> {:ok, asm}
-      true -> spill_largest(asm)
+      resident_total <= (bound || 0) ->
+        {:ok, asm}
+
+      map_size(streams) == 0 ->
+        {:ok, asm}
+
+      true ->
+        case spill_largest(asm) do
+          {:ok, ^asm} -> {:ok, asm}
+          {:ok, %{spill_fault: nil} = spilled} -> maybe_spill(spilled)
+          result -> result
+        end
     end
   end
 
-  defp spill_largest(%Assembler{stream_txns: streams, spill: spill} = asm) do
-    {top, buf} = Enum.max_by(streams, fn {_xid, b} -> b.resident_bytes end)
+  defp spill_largest(%Assembler{stream_txns: streams} = asm) do
+    candidate =
+      streams
+      |> Enum.reject(fn {_xid, buf} -> buf.changes == [] end)
+      |> Enum.max_by(fn {_xid, buf} -> Enum.sum(Map.values(buf.change_bytes)) end, fn -> nil end)
+
+    case candidate do
+      nil -> {:ok, asm}
+      {top, buf} -> spill_buffer(asm, top, buf)
+    end
+  end
+
+  defp spill_buffer(%Assembler{spill: spill} = asm, top, buf) do
     limit = Keyword.fetch!(spill, :max_spill_bytes)
     remaining = limit - asm.spilled_total
 
@@ -75,8 +115,13 @@ defmodule Replicant.Assembler.Streaming do
         Map.update(counts, sx, 1, &(&1 + 1))
       end)
 
-    resident_bytes = Enum.reduce(buf.messages, 0, fn message, n -> n + :erlang.external_size(message) end)
-    %{buf | changes: [], resident_bytes: resident_bytes, spilled_by_subxid: by_subxid}
+    %{
+      buf
+      | changes: [],
+        resident_bytes: Enum.sum(Map.values(buf.message_bytes)),
+        change_bytes: %{},
+        spilled_by_subxid: by_subxid
+    }
   end
 
   defp record_spill(asm, top, buf, handle, wrote) do
@@ -273,6 +318,8 @@ defmodule Replicant.Assembler.Streaming do
                  messages: [],
                  byte_size: 0,
                  resident_bytes: 0,
+                 change_bytes: %{},
+                 message_bytes: %{},
                  spilled_bytes: 0,
                  spilled_by_subxid: %{},
                  aborted: MapSet.new(),
@@ -326,7 +373,19 @@ defmodule Replicant.Assembler.Streaming do
         # append-only file, so record `sub` in the aborted set — replay skips any spilled frame
         # tagged `sub` (spec §5).
         kept = Enum.reject(buf.changes, fn {subxid, _change} -> subxid == sub end)
-        buf = %{buf | changes: kept, aborted: MapSet.put(buf.aborted, sub)}
+        changes = Map.delete(buf.change_bytes, sub)
+        messages = Map.delete(buf.message_bytes, sub)
+
+        buf = %{
+          buf
+          | changes: kept,
+            messages: Enum.reject(buf.messages, &(&1.xid == sub)),
+            change_bytes: changes,
+            message_bytes: messages,
+            resident_bytes: Enum.sum(Map.values(changes)) + Enum.sum(Map.values(messages)),
+            aborted: MapSet.put(buf.aborted, sub)
+        }
+
         {:ok, %{asm | stream_txns: Map.put(asm.stream_txns, top, buf)}}
 
       {:error, _} ->
