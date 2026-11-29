@@ -306,7 +306,7 @@ durable checkpoint (loss = 0; duplicates bounded by the mode's contract).
 | `:decode_failure` | genuinely-malformed WAL/cast input at the value-free boundary | check upstream WAL/plugin integrity — this is never ordinary data |
 | `:decoder_protocol_unsupported` | the pglogical startup message reported a protocol range outside what the decoder negotiates (protocol 1) | mismatched pglogical build; pin pglogical 2.x, then restart |
 | `[:replicant, :connection, :slot_invalidated]` with `:decoder_option_unsupported` | the installed `pglogical_output` rejects a requested startup option | install a pglogical build that accepts the option, then restart |
-| `{:config, :server_version_unsupported}` | the source is outside PostgreSQL 15 through 19 | connect to a supported source |
+| `{:config, :server_version_unsupported}` | the source is outside PostgreSQL 15 through 19 | connect to a supported source; check sources at admission with `Replicant.supported_server_version?/1` |
 | `:decoder_table_missing` | a table discovered in a pglogical replication set is absent at connect | restore the table or correct the set, then restart |
 | `:slot_synced_unpromoted` | `failover: true` against a standby whose synced slot is not yet promoted | promote the standby (or point at the primary), then restart |
 

@@ -521,7 +521,8 @@ defmodule Replicant.QueryBuilder do
   EVERY column (spec §2 convergence — the F1 fix generalized from PK-only to all columns).
   The projection uses the effective `pg_publication_tables.attnames` list.
   PostgreSQL 15 excludes generated columns. The caller
-  must supply the probed server version. Publication names are bound `$1`. Different
+  must supply the probed server version; a version `Replicant.supported_server_version?/1`
+  rejects raises `:snapshot_failed`. Publication names are bound `$1`. Different
   lists produce separate rows for the same table; the reader MUST reject those
   before reading any table data. Identical lists produce one row. PG15+ row filters
   combine with OR among INSERT publications only; an unfiltered INSERT publication
@@ -530,8 +531,10 @@ defmodule Replicant.QueryBuilder do
   `[schemaname, tablename, qualified, col_raw, col_quoted, col_type_oids, row_filter]`.
   """
   @spec table_columns(non_neg_integer()) :: String.t()
-  def table_columns(server_version_num)
-      when is_integer(server_version_num) and server_version_num >= 150_000 do
+  def table_columns(server_version_num) do
+    unless Replicant.supported_server_version?(server_version_num),
+      do: raise(Replicant.Error, reason: :snapshot_failed)
+
     {cte, filter_join} = publication_row_filters()
 
     cte <>
@@ -547,8 +550,6 @@ defmodule Replicant.QueryBuilder do
       generated_column_filter(server_version_num) <>
       " GROUP BY p.schemaname, p.tablename, p.attnames, f.row_filter, c.oid"
   end
-
-  def table_columns(_unprobed), do: raise(Replicant.Error, reason: :snapshot_failed)
 
   defp generated_column_filter(version) when version < 160_000,
     do: " AND a.attgenerated = ''"
@@ -628,7 +629,7 @@ defmodule Replicant.QueryBuilder do
   def table_columns_for(tables, replication_sets, server_version_num)
       when is_list(tables) and tables != [] and is_list(replication_sets) and
              replication_sets != [] do
-    unless is_integer(server_version_num) and server_version_num >= 150_000,
+    unless Replicant.supported_server_version?(server_version_num),
       do: raise(Replicant.Error, reason: :snapshot_failed)
 
     with :ok <- ensure_valid_pairs(tables) do

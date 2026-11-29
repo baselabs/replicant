@@ -88,6 +88,35 @@ defmodule Replicant do
   end
 
   @doc """
+  Whether Replicant supports the PostgreSQL server reporting `server_version_num`
+  (the integer from `SHOW server_version_num`, e.g. `170010` for 17.10).
+
+  Replicant supports PostgreSQL 15 through 19 (ADR-0010). Connection startup applies
+  this same check before creating a replication slot and halts
+  `{:config, :server_version_unsupported}` when it fails. Call it when admitting a
+  source to refuse an unsupported server before any slot exists.
+
+  Anything other than an integer in the supported range returns `false`, including
+  the text form `"170010"`; never raises.
+
+      iex> Replicant.supported_server_version?(150_000)
+      true
+      iex> Replicant.supported_server_version?(190_002)
+      true
+      iex> Replicant.supported_server_version?(149_999)
+      false
+      iex> Replicant.supported_server_version?(200_000)
+      false
+  """
+  @spec supported_server_version?(term()) :: boolean()
+  def supported_server_version?(server_version_num)
+      when is_integer(server_version_num) and server_version_num >= 150_000 and
+             server_version_num < 200_000,
+      do: true
+
+  def supported_server_version?(_server_version_num), do: false
+
+  @doc """
   Start a CDC pipeline. Validates `opts`, enforces the go-forward-only start guard,
   and supervises a `Replicant.Connection` + `Replicant.AssemblerServer` under the
   pipeline `DynamicSupervisor`.

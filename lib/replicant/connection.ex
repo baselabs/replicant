@@ -450,7 +450,7 @@ defmodule Replicant.Connection do
     state = %{state | server_version_num: version, in_recovery: in_recovery}
 
     cond do
-      version < 150_000 or version >= 200_000 ->
+      not Replicant.supported_server_version?(version) ->
         halt_server_version_unsupported(state)
 
       state.failover and version < 170_000 ->

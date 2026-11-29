@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Run quick checks on work branches, including selected tests against the pinned PostgreSQL engine.
+- Add `Replicant.supported_server_version?/1`, the public form of the PostgreSQL 15 through 19 check that connection startup applies, so a consumer can refuse an unsupported source when admitting it, before any slot exists. Snapshot discovery applies the same check.
 
 ## [2.0.0] - 2026-11-27
 

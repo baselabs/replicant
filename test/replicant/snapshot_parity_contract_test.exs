@@ -79,13 +79,21 @@ defmodule Replicant.SnapshotParityContractTest do
     for args <- [
           %{publication: ["pub"], server_version_num: 0},
           %{publication: ["pub"]},
-          %{tables: [{"public", "orders"}], replication_sets: ["alpha"], server_version_num: 0}
+          %{tables: [{"public", "orders"}], replication_sets: ["alpha"], server_version_num: 0},
+          %{publication: ["pub"], server_version_num: 200_000},
+          %{
+            tables: [{"public", "orders"}],
+            replication_sets: ["alpha"],
+            server_version_num: 200_000
+          }
         ] do
       error = assert_raise Error, fn -> Snapshotter.columns_query(args) end
       assert error.reason == :snapshot_failed
     end
 
     assert_raise Error, fn -> QueryBuilder.table_columns(0) end
+    assert_raise Error, fn -> QueryBuilder.table_columns(200_000) end
+    assert_raise Error, fn -> QueryBuilder.table_columns("170010") end
   end
 
   test "pglogical generated-column selection uses the probed version" do

@@ -227,6 +227,8 @@ them.
 
 Replicant connects to PostgreSQL 15 through 19. An unsupported source halts
 with `{:config, :server_version_unsupported}` before slot creation.
+`Replicant.supported_server_version?/1` is the same check, for refusing a
+source by its `server_version_num` when you admit it.
 
 | Decoder | Table set option | Tested in CI on |
 |---|---|---|

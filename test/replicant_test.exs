@@ -1,6 +1,26 @@
 defmodule ReplicantTest do
   use ExUnit.Case, async: true
 
+  doctest Replicant, only: [supported_server_version?: 1]
+
+  describe "supported_server_version?/1" do
+    test "accepts exactly PostgreSQL 15 through 19" do
+      for version <- [150_000, 150_014, 160_010, 170_006, 180_002, 190_000, 199_999] do
+        assert Replicant.supported_server_version?(version)
+      end
+
+      for version <- [0, 90_624, 120_022, 140_019, 149_999, 200_000, 200_001, 210_000, -1] do
+        refute Replicant.supported_server_version?(version)
+      end
+    end
+
+    test "returns false for anything but an integer, never raising" do
+      for value <- ["170010", 170_010.0, nil, :pg17, [170_010]] do
+        refute Replicant.supported_server_version?(value)
+      end
+    end
+  end
+
   describe "lsn_to_string/1" do
     test "formats file/offset as uppercase hex" do
       # file=0, offset=0x16E3778
