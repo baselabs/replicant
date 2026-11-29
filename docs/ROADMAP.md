@@ -1,6 +1,6 @@
 # Replicant — Feature Tracker
 
-**Updated:** 2026-11-28 · **Current release:** `2.0.0` (2026-11-28 UTC)
+**Updated:** 2026-11-29 · **Current release:** `2.1.0` (2026-11-29 UTC)
 
 > **⚠ Commit-SHA note.** Git history was rewritten after most of this file was
 > written, so the historical commit SHAs cited in the slice rows below (e.g.
@@ -42,7 +42,13 @@ through later releases:
   pglogical set filters, generated-column policy, empty-projection refusal, and
   unpublished-key handling. PG15's dropped-column comparison limit is documented
   in ADR-0002.
-- **`replicant` 2.0.0 is the current release** (2026-11-28 UTC): Hex package and docs,
+- **`replicant` 2.1.0 is the current release** (2026-11-29 UTC): Hex package and docs,
+  tag `baselabs_replicant-v2.1.0`, and the [GitHub release](https://github.com/baselabs/replicant/releases/tag/baselabs_replicant-v2.1.0)
+  are published at `029838397f7f2101c7892bed152982ef6234bcdd` (publish run 46259293834).
+  The verified package digest is recorded in `scripts/release/published_packages.sha256`.
+  It adds `Replicant.supported_server_version?/1`, the public form of the supported-server
+  check connection startup applies (CHANGELOG `[2.1.0]`).
+- **`replicant` 2.0.0** (2026-11-28 UTC): Hex package and docs,
   tag `baselabs_replicant-v2.0.0`, and the [GitHub release](https://github.com/baselabs/replicant/releases/tag/baselabs_replicant-v2.0.0)
   are published at `196a9a30019e2624dd27240009d2cdb895c031cf` (publish run 46145500349).
   The verified package digest is recorded in `scripts/release/published_packages.sha256`.
