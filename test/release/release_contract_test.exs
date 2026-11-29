@@ -11,16 +11,16 @@ defmodule Replicant.ReleaseContractTest do
   @published_digests Path.expand("../../scripts/release/published_packages.sha256", __DIR__)
   # The preceding release. Bumped as part of cutting each release; a version that fails
   # to advance past it reds here rather than re-minting an already-published version.
-  @previous_release "1.7.0"
+  @previous_release "2.0.0"
   # Immutable registry digest for the preceding release, recorded after read-back.
   # Held versions are compared with freshly built bytes before upload; they do not
   # rewrite this ledger.
-  @published_digest "c0c958a4a23ad0f178ad7ebea9f1259c75e9f0a872e37289902aa2faad2855b1"
+  @published_digest "357598f44fe5b74b6eaabbb8437b44c7eed19d3407fbef6811a0db057cba7acb"
 
   defp version, do: Mix.Project.config()[:version]
 
-  test "removing wal2json and PostgreSQL below 15 requires the major release" do
-    assert version() == "2.0.0"
+  test "removing wal2json and PostgreSQL below 15 stays in the 2.x line or later" do
+    assert Version.compare(version(), "2.0.0") != :lt
   end
 
   test "the changelog records both breaking source removals under Removed" do
