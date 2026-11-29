@@ -178,6 +178,7 @@ defmodule Replicant.Snapshotter do
   @spec columns_query(map()) :: {String.t(), list()}
   def columns_query(args) do
     version = Map.get(args, :server_version_num)
+
     unless Replicant.supported_server_version?(version),
       do: raise(Error, reason: :snapshot_failed)
 
