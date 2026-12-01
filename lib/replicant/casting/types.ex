@@ -4,58 +4,24 @@
 
 defmodule Replicant.Casting.Types do
   @moduledoc """
-  Cast from Postgres to Elixir types
+  Casts PostgreSQL text values into Elixir values for consumers reading
+  `Replicant.Change` records.
 
-  Implementation inspired by Cainophile, Supabase Realtime and Sequin.
-  Vendored from walex 4.8.0 (`WalEx.Casting.Types`).
+  When a parse fails or the type is unknown, the caster generally delivers
+  the original string. Malformed numeric and bytea payloads raise inside
+  `cast_record/2`; Replicant converts stream failures to a value-free
+  `:decode_failure`. The timestamp conversion calls `DateTime.from_naive!/2`
+  only after parsing a valid naive timestamp.
 
-  ## Raise-sites (decode-boundary contract)
+  Cast arrays preserve nesting. Elements use the same rules as scalar columns.
+  NULL elements become `nil` at any depth. `interval` and `timetz` deliver raw
+  strings, including in arrays; the `timetz` string preserves the offset and
+  fractional seconds.
 
-  `cast_record/2` is *lenient by default*: every clause that parses a scalar
-  wraps the parse in a `case`/`Integer.parse`/`Float.parse` and falls back to
-  the original string on failure, and the catch-all clause returns the value
-  unchanged for unknown types. Parse-*failures* therefore never raise.
-
-  Three clauses can still raise on *truly-malformed* input, because they call
-  a bang/raising function with no local rescue:
-
-    * `Decimal.new/1` (the `"numeric"` and `"decimal"` scalar clauses and the
-      `"_numeric"`/`"_decimal"` array clauses) raises `Decimal.Error` on a
-      malformed numeric string.
-    * `Base.decode16!/2` (the `"bytea"` scalar clause and the `"_bytea"` array
-      clause) raises `ArgumentError` on non-hex bytea payloads.
-    * `DateTime.from_naive!/2` (the `"timestamp"` scalar clause and the
-      `"_timestamp"` array clause) raises on an invalid naive datetime; in
-      practice the preceding `NaiveDateTime.from_iso8601/1` guards it, but the
-      bang call is retained verbatim from upstream.
-
-  `Jason.decode/1` (the `"jsonb"`/`"json"` scalar and `"_jsonb"`/`"_json"`
-  array clauses) does NOT raise — it returns `{:error, _}`, which the
-  surrounding `case` collapses to the lenient fallback. `money` (1.3.0) is
-  lenient too: it parses only the strict C/en-US shapes and delivers the
-  original string otherwise, because money output is locale-dependent
-  (`lc_monetary`) and a forced `Decimal` is a silently WRONG value under a
-  non-C locale — see ADR-0008. `timetz` (1.3.0) delivers the raw string
-  (no Elixir type carries a time WITH its offset; the old truncation silently
-  dropped fractional seconds and offset).
-
-  Because malformed numeric/bytea inputs raise *through* `cast_record/2`, the
-  Assembler (Task 13) MUST invoke `cast_record/2` inside a decode boundary —
-  either `Replicant.Decoder.decode/1` (Task 8) or its own `try/rescue` — so a
-  single malformed cell scrubs to a boundary error rather than crashing the
-  pipeline. Do NOT widen `cast_record/2` to swallow these: the lenient
-  fallback already covers ordinary parse-failures; only genuinely-malformed
-  input reaches the raising path, and the boundary is the correct place to
-  scrub it.
-
-  ## Array clauses (multidimensional, 1.3.0)
-
-  Every casted array type recurses through `cast_array_elements/2`, so a 2-D+
-  literal (`numeric[][]`, `timestamptz[][]`, …) casts element-wise exactly like
-  its scalar clause — including the raise-sites above (which the decode
-  boundary scrubs) and the lenient fallbacks. Only `_int*`/`_float*` recursed
-  before 1.3.0; every other array clause fed a nested LIST into its scalar
-  parser and raised on ordinary Postgres data.
+  `money` returns a `Decimal` for strict C or en-US forms such as
+  `"$1,234.56"` or `"-$5.00"`. Other shapes retain the original string.
+  Accept `Decimal` or a string for money columns when your PostgreSQL
+  locale varies.
   """
 
   # credo:disable-for-this-file Credo.Check.Refactor.Nesting

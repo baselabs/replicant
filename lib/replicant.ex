@@ -4,40 +4,10 @@
 
 defmodule Replicant do
   @moduledoc """
-  Framework-agnostic Elixir CDC consumer for PostgreSQL 15 through 19 using
-  `pgoutput` (default) or `pglogical`. It delivers committed row changes to a **sink** with
-  **zero data loss**: the replication slot advances only after the sink has
-  durably persisted the transaction.
-
-  `replicant` is **tenant-blind and classification-blind** — the reliable CDC
-  consumer sibling to `arcadic`. Multitenancy, classification, and Ash resources
-  live one layer up, in the `ash_replicant` sink adapter (published on Hex).
-
-  ## LSN representation
-
-  A Postgres LSN is exposed as a single `non_neg_integer` — the 64-bit value
-  `(xlog_file <<< 32) ||| xlog_offset` — so that ordinary integer comparison is
-  correct WAL ordering, and the same value feeds the wire-level standby status
-  update. Use `lsn_to_string/1` for display (`"0/16E3778"`); LSNs are WAL
-  positions, not row data, so they are permitted in telemetry metadata.
-
-  ## Starting a pipeline
-
-  Configure each pipeline explicitly at `start_link/1` (no global mutable state):
-
-      Replicant.start_link(
-        connection: [hostname: "standby.internal", port: 5432, username: "u",
-                     password: "p", database: "orders", ssl: true],  # point at a STANDBY (R-ISO)
-        slot_name: "replicant_orders",
-        publication: "orders_pub",
-        sink: MyApp.OrdersSink,        # implements Replicant.Sink
-        go_forward_only: false         # must be true to start a :state_mirror sink from empty
-      )
-
-  The `Replicant.Connection` owns the slot, reports the exact replication-session
-  identity to the sink before checkpoint lookup, and advances the slot only after
-  the sink has durably persisted a transaction (ack-after-checkpoint); the
-  `Replicant.AssemblerServer` applies the sink synchronously off the keepalive path.
+  Starts and stops PostgreSQL change data capture pipelines for Elixir applications.
+  Each pipeline delivers committed transactions to a `Replicant.Sink`.
+  The facade also converts PostgreSQL log sequence numbers (LSNs) to and from
+  their display form.
   """
 
   @typedoc """
@@ -60,13 +30,10 @@ defmodule Replicant do
   end
 
   @doc """
-  Parse a Postgres `pg_lsn` display string (`"0/16E3778"`) into the uint64 LSN —
-  the inverse of `lsn_to_string/1`. The two hex halves are `file`/`offset`;
-  `String.to_integer/2` accepts either case (Postgres renders uppercase).
-
-  Returns `{:ok, lsn}` or the value-free `{:error, :invalid_lsn}` (1.3.0: a public
-  API never raises, so a caller's input can never reach a crash report — Critical
-  Rule 1; each half must fit 32 bits).
+  Parse a PostgreSQL `pg_lsn` display string (`"0/16E3778"`) into a 64-bit LSN.
+  The inverse of `lsn_to_string/1` accepts upper or lowercase hex. Each half
+  must fit 32 bits. Returns `{:ok, lsn}` or a value-free
+  `{:error, :invalid_lsn}` for malformed strings.
   """
   @spec lsn_from_string(String.t()) :: {:ok, lsn()} | {:error, :invalid_lsn}
   def lsn_from_string(string) when is_binary(string) do
@@ -95,8 +62,7 @@ defmodule Replicant do
   Whether Replicant supports the PostgreSQL server reporting `server_version_num`
   (the integer from `SHOW server_version_num`, e.g. `170010` for 17.10).
 
-  Replicant supports PostgreSQL 15 through 19 (ADR-0010). Connection startup applies
-  this same check before creating a replication slot and halts
+  Connection startup applies this same check before creating a replication slot and halts
   `{:config, :server_version_unsupported}` when it fails. Call it when admitting a
   source to refuse an unsupported server before any slot exists.
 
@@ -121,50 +87,34 @@ defmodule Replicant do
   def supported_server_version?(_server_version_num), do: false
 
   @doc """
-  Start a CDC pipeline. Validates `opts`, enforces the go-forward-only start guard,
-  and supervises a `Replicant.Connection` + `Replicant.AssemblerServer` under the
-  pipeline `DynamicSupervisor`.
+  Start a supervised change data capture pipeline. Replicant validates the
+  options and checks the start intent before creating the pipeline.
 
-  Options: `:connection` (a Postgrex connection keyword list — point at a STANDBY
-  per R-ISO), `:slot_name`, `:publication` (both allowlist-validated identifiers),
-  `:sink` (a module implementing `Replicant.Sink`), and `:go_forward_only`
-  (default `false`; must be `true` to start a `:state_mirror` sink from an empty
-  checkpoint — see `Replicant.Config`).
+  ## Options
 
-  `:snapshot` bootstraps the sink from a populated source: `snapshot: true` is the
-  point-in-time backfill (`EXPORT_SNAPSHOT` → `COPY` → hand off; requires
-  `handle_snapshot/2` + `handle_snapshot_complete/1`). For large tables, the resumable
-  form `snapshot: [mode: :incremental, chunk_rows: 1000, max_pending_chunks: 4]` streams
-  from a durable slot while a linked reader backfills in PK-ordered keyset chunks through
-  `handle_snapshot/2`, resuming from the last applied chunk after a crash/halt/reconnect
-  (sink-owned mode requires `snapshot_progress/0`; lib mode carries progress in the
-  checkpoint store). A sink-owned adapter returns `{:ok, :backfill_pending}` after it
-  durably arms a backfill but before the first chunk token exists; Replicant then resumes
-  discovery from the live slot origin after a pre-chunk crash. Both snapshot modes are
-  mutually exclusive with `go_forward_only: true`.
+  | Option | Default | Purpose |
+  |---|---|---|
+  | `:connection` | Required | Postgrex connection keyword list for the source. |
+  | `:slot_name` | Required | Validated replication slot name. |
+  | `:publication` | Required for pgoutput | One validated publication name or a nonempty list. |
+  | `:replication_sets` | Required for pglogical | One validated replication-set name or a nonempty list. |
+  | `:sink` | Required | Module implementing the applicable `Replicant.Sink` callbacks. |
+  | `:decoder` | `:pgoutput` | Selects `:pgoutput` or `:pglogical`. |
+  | `:go_forward_only` | `false` | Explicitly start a fresh state mirror with future changes. Mutually exclusive with a snapshot. |
+  | `:snapshot` | `false` | `true` takes a point-in-time snapshot. `[mode: :incremental, chunk_rows: 1000, max_pending_chunks: 4]` enables resumable backfill. |
+  | `:checkpoint_store` | Off | Enables library-owned checkpoints. Supply `:connection`. Optional settings are `:table` (`replicant_checkpoints`), `:progress_table` (`replicant_snapshot_progress`), `:max_retries` (5), `:retry_backoff_ms` (1000) and `:batch`. |
+  | `:batch_delivery` | Off | Sink-owned atomic batches. The keyword list defaults to `max_transactions: 100` and `max_delay_ms: 1000`. |
+  | `:streaming` | Off | pgoutput in-progress streaming. The keyword list defaults to `max_concurrent_txns: 64`. An optional `:spill` list accepts `:dir` (the `replicant_spill` subdirectory of the system temporary directory) and `:max_spill_bytes` (16 times `:max_inflight_lag`). |
+  | `:max_inflight_lag` | 64 MiB | Caps in-flight WAL beyond the durable checkpoint. |
+  | `:max_command_retries` | 5 | Caps repeated failures of pre-stream replication commands. |
+  | `:messages` | `false` | Delivers pgoutput logical-decoding messages. Requires `c:Replicant.Sink.handle_message/2`. |
+  | `:failover` | `false` | Requests a pgoutput failover slot on a compatible source. |
 
-  Both modes read only published columns in physical order, using pgoutput
-  publication column lists or pglogical replication-set column lists. Different
-  lists for one table halt
-  `:snapshot_column_list_conflict` before snapshot delivery. Unpublished keys are
-  never added; incremental backfills use a whole-table window if the complete PK
-  is unavailable. Snapshots select the same columns and rows as the stream,
-  including generated-column policy and server row filters. PG15+ publication
-  predicates combine with OR among INSERT publications (an unfiltered INSERT
-  publication wins); snapshots are INSERT-equivalent. No INSERT publication means
-  no snapshot rows. pglogical 2.4.8 non-NULL set predicates combine with AND, even
-  beside an unfiltered set. PostgreSQL 15 excludes generated columns; PG16+ uses the
-  effective publication list. A table with columns but no publishable projection
-  halts `:snapshot_no_publishable_columns` naming the table. Zero-column and
-  all-dropped tables retain the empty reset. ADR-0002 documents PG15's additional
-  dropped-column stream refusal.
-
-  Returns `{:ok, pipeline_pid}` or `{:error, reason}` where `reason` includes
-  `:invalid_identifier` / `:invalid_sink` / `:config_invalid` / `:go_forward_required`,
-  plus the start-gate rejections `:conflicting_start_mode`, `:snapshot_unsupported`,
-  `:batch_unsupported`, and `:messages_unsupported` (e.g. `messages: true` without a
-  `handle_message/2` callback in the sink). An invalid `decoder:` returns a
-  value-free `%Replicant.Error{reason: :config_invalid, shape: "option=decoder"}`.
+  Returns `{:ok, pipeline_pid}` or `{:error, reason}`. See
+  `Replicant.Config.validate/1` and `Replicant.Config.guard/1` for start-time
+  refusals. After startup, the source connection can halt on an unsupported
+  server, a missing publication or an invalidated slot. See
+  `Replicant.Telemetry` for the events.
   """
   @spec start_link(keyword()) :: {:ok, pid()} | {:error, term()}
   def start_link(opts) when is_list(opts) do

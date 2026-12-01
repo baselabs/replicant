@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Organize the guides by task, make the README the HexDocs home, and move
+  options and telemetry into the generated module reference.
 - Run formatting, compilation, linting, and documentation checks through `mix check`
   in Quick and qualification.
 - Add REUSE licensing metadata and include the SPDX MIT license text in the Hex package.
@@ -31,7 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 - **Breaking:** Remove support for PostgreSQL below 15. Replicant supports PostgreSQL 15 through 19 and halts on other majors before creating a replication slot.
-- **Breaking:** Remove `decoder: :wal2json` and the `tables:`, `allow_keyless_tables:`, and `schema_check_interval:` options. See the [migration procedure](docs/adr/0010-postgresql-server-support.md#wal2json-migration) for switching slots with a verified checkpoint handoff.
+- **Breaking:** Remove `decoder: :wal2json` and the `tables:`, `allow_keyless_tables:`, and `schema_check_interval:` options. See the [migration procedure](documentation/how-to/upgrade.md) for switching slots with a verified checkpoint handoff.
 
 ## [1.7.0] - 2026-11-26
 
@@ -205,6 +207,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- October 10, 2026 correction: package records extend through 1.5.0, and 1.5.1
+  follows it. The 1.3.0 entry records that release's changes.
 - The README is rewritten as the HexDocs front page: what Replicant guarantees, a
   quick start with an idempotent sink, the guarantee for each delivery mode,
   snapshot and stream parity, a decoder and capability compatibility matrix, the
@@ -835,7 +839,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the commit-LSN transaction-granularity watermark, [0005](docs/adr/0005-spill-is-ephemeral-scratch.md)
   spill as ephemeral non-fsync'd scratch, [0006](docs/adr/0006-fail-closed-supervision.md) the
   `:one_for_all` + `:temporary` fail-closed supervision. The 5 Critical Rules are published as
-  [`docs/INVARIANTS.md`](docs/INVARIANTS.md) (sink-author-facing; `AGENTS.md` was removed from the
+  [sink invariants](documentation/topics/delivery/invariants.md) (sink-author-facing; `AGENTS.md` was removed from the
   tarball in 0.2.1 as an agent contract, so this is the published home for the binding invariants).
   Both ship in the Hex tarball (`docs` added to package `files`) and render on HexDocs.
 

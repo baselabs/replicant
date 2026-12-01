@@ -10,8 +10,8 @@ How to work effectively in this repo. The Critical Rules are binding.
 
 ## What this is
 
-A framework-agnostic Elixir CDC consumer for Postgres logical replication
-(`pgoutput`). It consumes the logical stream, assembles committed transactions,
+A framework-agnostic Elixir CDC consumer for PostgreSQL logical replication
+using pgoutput or pglogical. It consumes the logical stream, assembles committed transactions,
 and delivers them synchronously to a pluggable sink — advancing the replication
 slot only AFTER the sink has durably persisted. **Tenant-blind, Ash-agnostic,
 classification-blind.** Multitenancy and classification live in the sibling
@@ -225,15 +225,9 @@ they touch a workflow, a Dockerfile, a release script or a secret.
 
 ## Docs & lifecycle-artifact policy
 
-- **Tracked repository-only:** `AGENTS.md` (the contributor/agent contract; excluded from Hex).
-- **Tracked and Hex-published:** `README.md`, `CHANGELOG.md`,
-  `CONTRIBUTING.md`, `usage-rules.md`, `LICENSE`, `LICENSES/MIT.txt`, `NOTICE`,
-  `NOTICE.license`, `docs/INVARIANTS.md`,
-  `docs/ROADMAP.md`, accepted decisions under `docs/adr/`, and the examples'
-  READMEs (`examples/README.md`, `examples/replication_pipeline/README.md`).
-  The example CODE under `examples/` is tracked repository-only.
-- **Never tracked:** all brainstorm specs, plans, exec notes, reviews, and
-  handoffs under `docs/superpowers/`, which is gitignored. Do not move those
-  lifecycle artifacts into tracked documentation paths.
-- **Instruction history:** `docs/reference/agent-history.md` (repository-only; not binding).
-- AI-tool state dirs (`.claude/`, `.serena/`, etc.) are gitignored.
+- **Tracked repository-only:** `AGENTS.md` (the contributor and agent contract).
+- **Tracked and Hex-published:** the README, changelog, contributing guide,
+  usage rules, license files, notice, `documentation/`, accepted ADRs under
+  `docs/adr/`, and both example READMEs. The example code is repository-only.
+- **Never tracked:** the roadmap, brainstorm specs, plans, execution notes,
+  reviews and handoffs. Keep these outside the public tree.

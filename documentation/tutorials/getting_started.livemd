@@ -8,59 +8,13 @@ SPDX-License-Identifier: MIT
 
 # Getting started with Replicant
 
-**Replicant** is a framework-agnostic Elixir CDC consumer for Postgres logical
-replication (`pgoutput`). It delivers *committed* row changes to a pluggable
-**sink** with **zero data loss** — the replication slot advances only after your
-sink has durably persisted the transaction.
+Follow this Livebook to build a sink and stream changes from a demo PostgreSQL
+database. The tour exercises row changes, unchanged TOAST columns, snapshots,
+logical messages and PostgreSQL value casting.
 
-This notebook is the full tour. By the end you will have **built and watched** a
-live pipeline, and proven on a real Postgres that:
-
-1. committed changes flow to a sink as decoded `%Replicant.Change{}` structs,
-2. the **unchanged-TOAST sentinel** tells your sink which columns to leave alone,
-3. delivery is **exactly-once** at transaction granularity (append-only ledger proof),
-4. a **snapshot backfill** bootstraps a populated table gap-free,
-5. a snapshot delivers **exactly the published columns and filtered rows** of a
-   publication with a column list and a row filter (snapshot equals stream, 1.5),
-6. **logical-decoding messages** reach `handle_message/2`,
-7. the **casting layer** delivers what you'd expect — nested multidimensional
-   arrays, locale-honest `money`, lossless `timetz`.
-
-Everything runs against a real Postgres; nothing is faked. The same assertions
-run in Replicant's CI against this notebook, so it cannot silently drift. The tour
-needs PostgreSQL 15 or newer: publication column lists and row filters arrived in 15.
-
-## The sink contract (all eleven callbacks)
-
-A sink is a module implementing `Replicant.Sink`. The full surface, so nothing
-surprises you later:
-
-| Callback | Required? | What it does |
-| --- | --- | --- |
-| `handle_transaction/1` | always | persist one committed `%Transaction{}` durably, return `{:ok, commit_lsn}` |
-| `checkpoint/0` | sink-owned modes | your durable resume point and dedup watermark (`nil` = fresh) |
-| `handle_snapshot/2` | snapshot modes | upsert a backfill batch; clear the table when `first_for_table?` |
-| `handle_snapshot_complete/1` | point-in-time snapshot | persist the handoff checkpoint |
-| `snapshot_progress/0` | sink-owned incremental | return your opaque progress token (or `:backfill_pending`) |
-| `handle_batch/1` | `batch_delivery` mode | persist a whole batch of transactions atomically |
-| `handle_message/2` | `messages: true` | a **non-transactional** logical-decoding message (at-least-once) |
-| `handle_session_identity/2` | source-bound sinks | accept/reject the actual replication-session identity |
-| `handle_slot_origin/2` | append sinks | veto a go-forward origin that gapped past your log |
-| `sink_kind/0` | append sinks | declare `:append_log` ack behavior (default: state mirror) |
-| `handle_schema_change/2` | optional | accept/veto **destructive** DDL at your migration window |
-
-This notebook exercises the first four plus the message callback; the rest are
-one config option away (see the toolbox at the end).
-
-### The five critical rules (from `docs/INVARIANTS.md`)
-
-1. **No row value in an error, log, or telemetry event** — every value is assumed PII.
-2. **Validate identifiers** (slot / publication names) before they reach SQL.
-3. **Exactly-once = at-least-once + a transaction-watermark-idempotent sink** — never
-   a naked exactly-once claim.
-4. **Unchanged TOAST is a sentinel, not a value** — never overwrite it.
-5. **Stay tenant-blind** — multitenancy / classification live one layer up, in
-   `ash_replicant`.
+Use the [compatibility guide](../topics/about/compatibility.md) to choose a
+server. Allow the demo role to create tables, publications and replication slots.
+The notebook owns its demo tables and slots in the database you select.
 
 ## Setup
 
@@ -76,18 +30,10 @@ Mix.install([
 
 ## Connect to a logical-replication Postgres
 
-Replicant needs a Postgres started with `wal_level = logical`. The quickest way to
-get one locally:
-
-```
-docker run -d --name replicant_pg18 -e POSTGRES_HOST_AUTH_METHOD=trust \
-  -p 5599:5432 postgres:18 \
-  -c wal_level=logical -c max_wal_senders=10 -c max_replication_slots=10
-```
-
-Point the input below at it (it defaults to `REPLICANT_TEST_URL`, then to the local
-container above). The notebook uses the default `pgoutput` decoder on PostgreSQL
-15 through 19. The feature table also shows how to select pglogical.
+Use a disposable PostgreSQL database with `wal_level = logical`. For a local
+sandbox, the [reference pipeline guide](../how-to/reference-deployment.md)
+shows the Docker Compose source setup. Enter the connection URL in the field
+below. Replicant uses pgoutput for this tour.
 
 ```elixir
 default_url = System.get_env("REPLICANT_TEST_URL") || "postgres://postgres@localhost:5599/postgres"
@@ -283,13 +229,10 @@ for stmt <- ddl, do: Postgrex.query!(sql, stmt, [])
 
 ## Define a sink and start the pipeline
 
-`LbCoreSink` persists each transaction's rows into the mirror **and** the
-checkpoint in one database transaction — that atomicity is what makes replay
-effect-once. It also skips any transaction at or below the checkpoint
-(`commit_lsn <= checkpoint`), the transaction-granularity dedup watermark.
-It mirrors only `lb_orders` — the casting demo below adds a second table to
-the same publication and the sink simply ignores it (a real sink switches on
-`change.table`).
+`LbCoreSink` handles `lb_orders`. The casting exercise adds a second table
+to the publication so you can see a sink receive changes it chooses to skip.
+See [delivery guarantees](../topics/delivery/invariants.md) for the atomic
+checkpoint rule this sink implements.
 
 ```elixir
 defmodule LbCoreSink do
@@ -376,8 +319,8 @@ defmodule LbCoreSink do
 end
 ```
 
-`go_forward_only: true` tells a from-empty state-mirror sink to start streaming
-from *now* (as opposed to bootstrapping with a snapshot — we do that further down).
+This first pipeline uses `go_forward_only: true`. The next exercise uses a
+snapshot to start from existing data.
 
 ```elixir
 core_slot = "replicant_lb_core"
@@ -396,10 +339,8 @@ core_slot = "replicant_lb_core"
 
 ## Watch changes flow
 
-Insert three rows, update one, delete one — each `Postgrex.query!` below is its own
-committed transaction. The pipeline streams every commit to `LbCoreSink`, which
-mirrors it into `lb_sink_orders`. We poll the mirror after each step (CDC is
-asynchronous — the change lands a few milliseconds later).
+Insert three rows, update one, then delete one. Each `Postgrex.query!` commits
+independently. Poll `lb_sink_orders` after each write to observe delivery.
 
 ```elixir
 # INSERT 3 orders.
@@ -428,10 +369,8 @@ Kino.DataTable.new(
 )
 ```
 
-Those weren't opaque blobs — the sink received fully-decoded
-`%Replicant.Change{}` structs. Here are the real ones, newest last. Notice that a
-DELETE's `old_record` carries only the key column under the default replica
-identity (set `REPLICA IDENTITY FULL` upstream to receive the whole old row):
+Inspect the captured `Replicant.Change` structs in delivery order. Under the
+default replica identity, the delete carries the primary key in `old_record`.
 
 ```elixir
 LbCapture.all()
@@ -448,12 +387,12 @@ end)
 |> Kino.DataTable.new()
 ```
 
-## What your sink receives — the casting layer
+## Inspect cast row values
 
-Every `record` value is cast from Postgres's text output (ADR-0008). The three
-rules worth seeing live: **multidimensional arrays nest**, **money is
-locale-honest**, and **timetz is lossless**. Add a wide table to the same
-publication and stream one row of everything:
+Add a table to the same publication, stream one row and inspect its nested
+arrays, money value and time with offset. See
+[ADR-0008](../../docs/adr/0008-casting-lenient-value-preserving-fallback.md) for
+the choices behind those casts.
 
 ```elixir
 cast_ddl = [
@@ -527,13 +466,10 @@ timetz_raw = cast_change.record["at"]
 }
 ```
 
-## Guarantee 1 — the unchanged-TOAST sentinel
+## Observe an unchanged TOAST column
 
-When an UPDATE doesn't touch a TOASTed (large, out-of-line) column, Postgres sends
-a *sentinel* instead of the value. Replicant surfaces that as a first-class
-`unchanged: [col]` list so your sink knows to **leave that column alone** rather
-than overwrite it with a placeholder. We insert a row with a big `memo`, then
-update only `qty`:
+Insert a large `memo`, then update only `qty`. The update lists `memo` in its
+`unchanged` field, which tells the sink to preserve the stored value.
 
 ```elixir
 big_memo = String.duplicate("x", 8_000)
@@ -557,16 +493,14 @@ toast_change =
 toast_unchanged = toast_change.unchanged
 ```
 
-`toast_unchanged` is `["memo"]` — the UPDATE never carried the 8 KB value, and the
-sink knew not to clobber it.
+The UPDATE produces `toast_unchanged == ["memo"]`. The 8 KB value does not
+travel with the update.
 
-## Guarantee 2 — transaction-granularity exactly-once
+## Inspect the transaction ledger
 
-Replicant's watermark is the **transaction**, keyed by its single `commit_lsn`.
-The sink skips any `commit_lsn <= checkpoint` and upserts rows by primary key —
-that's at-least-once plus an idempotent sink, the only honest route to exactly-once
-without two-phase commit. Our `lb_sink_calls` ledger is append-only (no PK), so a
-duplicate delivery would be visible as a repeated LSN. It isn't:
+Read the append-only `lb_sink_calls` ledger. A repeated LSN among the applied
+transactions indicates a duplicate effect. This query counts those repeats
+and returns the mirror's IDs.
 
 ```elixir
 calls =
@@ -587,26 +521,18 @@ core_final_ids = LbDemo.ids(:lb_sql, "lb_sink_orders")
 }
 ```
 
-A real crash between dispatch and persist re-delivers from the durable
-`confirmed_flush` and the idempotent sink dedups — that end-to-end crash-injection
-proof lives in the library's `test/integration/crash_injection_test.exs`. Let's
-stop this pipeline before moving on.
+Stop the pipeline before starting the snapshot exercise.
 
 ```elixir
 LbDemo.stop(core_slot)
 :core_stopped
 ```
 
-## Beyond the basics 1 — snapshot / backfill
+## Backfill existing rows
 
-Point a sink at a table that already has data and you need a **backfill** before
-streaming. `snapshot: true` runs `EXPORT_SNAPSHOT` → `COPY` → hand off to streaming
-at the snapshot LSN, gap-free and dup-free. A snapshot-capable sink adds
-`handle_snapshot/2` (upsert a batch; clear the table on `first_for_table?`) and
-`handle_snapshot_complete/1` (persist the handoff checkpoint).
-
-A snapshot reads the same columns and rows the stream delivers; the next section
-proves that on a publication with a column list and a row filter.
+Start with `snapshot: true` to mirror a table that already contains rows. This
+sink implements the [point-in-time callbacks](../topics/delivery/snapshot-coverage.md#start-modes).
+The snapshot completion callback commits the handoff checkpoint.
 
 ```elixir
 defmodule LbSnapshotSink do
@@ -734,16 +660,11 @@ LbDemo.stop(snapshot_slot)
 :snapshot_stopped
 ```
 
-## Beyond the basics 2 — snapshot equals stream (1.5)
+## Compare snapshot and stream coverage
 
-Since 1.5.0 a snapshot delivers exactly what the publication streams. A PostgreSQL
-15+ publication can name a **column list** and a **row filter**; both apply to the
-backfill and to the live stream alike, so a column the publication leaves out never
-leaves the server by either path, and a row the filter excludes is never delivered.
-
-`LbParitySink` is a snapshot-capable sink like the one above. It also keeps every
-delivered `%Change{}` in `LbCapture`, so we can look at the exact record keys that
-arrived.
+Create a publication with a column list and row filter. `LbParitySink` stores
+the snapshot and streamed changes in `LbCapture` so you can compare the
+delivered record keys and rows with the publication.
 
 ```elixir
 defmodule LbParitySink do
@@ -926,14 +847,13 @@ LbDemo.stop(parity_slot)
 :parity_stopped
 ```
 
-## Beyond the basics 3 — logical-decoding messages
+## Receive logical-decoding messages
 
-Postgres can emit out-of-band **messages** into the WAL via
-`pg_logical_emit_message` — perfect for the outbox pattern or heartbeats. Opt in
-with `messages: true`. A **non-transactional** message arrives standalone through
-`handle_message/2` and is **at-least-once** (no dedup key — your effect must be
-idempotent). A transactional one instead rides `%Transaction.messages` and inherits
-the transaction's effect-once (see ADR-0001).
+Use `pg_logical_emit_message` to emit a transactional message and a standalone
+one. Enable `messages: true` and compare `Replicant.Transaction` delivery with
+`c:Replicant.Sink.handle_message/2`. See
+[message delivery guarantees](../topics/delivery/invariants.md#deduplicate-logical-messages-at-the-correct-boundary)
+for the effect each callback can promise.
 
 ```elixir
 defmodule LbMessageSink do
@@ -1019,61 +939,17 @@ LbDemo.stop(message_slot)
 :messages_stopped
 ```
 
-## The rest of the toolbox
+## Explore other delivery modes
 
-The core flow above is most of what you need day to day. The features below are
-each one config option away — the README carries each full contract, and the
-[usage rules](https://hexdocs.pm/replicant/usage-rules.html) carry the complete
-telemetry, halt-reason, and casting reference:
+See [delivery guarantees](../topics/delivery/invariants.md) for batching, disk
+spill and append-log delivery. The [source decoder guide](../topics/about/decoders.md)
+covers multi-publication streams and pglogical. The [recovery guide](../how-to/recover.md)
+explains halt signals and the separate retry budgets.
 
-| Feature | Turn it on with | Where to read |
-| --- | --- | --- |
-| In-progress transaction streaming (proto-v2) | `streaming: [max_concurrent_txns: 64]` | [README — configuration reference](https://hexdocs.pm/replicant/readme.html#configuration-reference) · [usage rules](https://hexdocs.pm/replicant/usage-rules.html) |
-| Consumer-side disk spill (oversized txns) | `streaming: [spill: [dir: ..., max_spill_bytes: ...]]` | [README — guarantees](https://hexdocs.pm/replicant/readme.html#guarantees) · [ADR-0005](https://hexdocs.pm/replicant/0005-spill-is-ephemeral-scratch.html) |
-| Resumable incremental snapshot | `snapshot: [mode: :incremental, chunk_rows: 1000]` | [README — guarantees](https://hexdocs.pm/replicant/readme.html#guarantees) · [usage rules](https://hexdocs.pm/replicant/usage-rules.html) |
-| Lib-owned checkpoint (non-transactional sinks) | `checkpoint_store: [connection: ..., table: ...]` | [README — guarantees](https://hexdocs.pm/replicant/readme.html#guarantees) · `Replicant.Sink` |
-| Sink-owned atomic batch delivery | `batch_delivery: [max_transactions: 100]` | [README — guarantees](https://hexdocs.pm/replicant/readme.html#guarantees) · `Replicant.Sink` |
-| Multi-publication per pipeline | `publication: ["p1", "p2"]` | [ADR-0002](https://hexdocs.pm/replicant/0002-multi-publication-per-pipeline.html) |
-| Failover slots (PG17+, HA) | `failover: true` | [README — compatibility](https://hexdocs.pm/replicant/readme.html#compatibility) · [usage rules](https://hexdocs.pm/replicant/usage-rules.html) |
-| Append-log consumers | `sink_kind/0` → `:append_log` + `handle_slot_origin/2` | [usage rules](https://hexdocs.pm/replicant/usage-rules.html) · `Replicant.Sink` |
-| Destructive-DDL migration window | `handle_schema_change/2` | [usage rules](https://hexdocs.pm/replicant/usage-rules.html) |
-| pglogical replication sets | `decoder: :pglogical` with `replication_sets:` | [README — compatibility](https://hexdocs.pm/replicant/readme.html#compatibility) |
+## Verify delivery
 
-When either decoder re-emits relation metadata after a column drop, Replicant
-halts with a destructive schema change.
-
-For multitenancy, classification, and Ash resources, use the
-[`ash_replicant`](https://hex.pm/packages/ash_replicant) sink adapter, which is
-built on this tenant-blind core.
-
-## Resilience knobs
-
-Every failure mode fails **closed** — Replicant halts and stays idle rather than
-silently dropping data or reconnecting forever. Most fail-closed halts are automatic
-(a slot invalidation, a destructive schema change, a sink that raises); the four knobs
-below tune the *bounded* fault paths. All halt telemetry is value-free (LSNs + counts
-only, never a row value — critical rule 1).
-
-| Knob (default) | Bounds | On exhaustion | Telemetry |
-| --- | --- | --- | --- |
-| `max_inflight_lag: 64 * 1024 * 1024` | how far the received WAL frontier may run ahead of the durable checkpoint before the sink is "too slow" | halt fail-closed (sink can't keep up) | rides `[:replicant, :connection, :disconnected]` with `reason: :sink_too_slow` + a signed `lag` measurement |
-| `checkpoint_store: [max_retries: 5, retry_backoff_ms: 1000]` (lib mode) | transient checkpoint-store faults (connect-read + mid-stream write) | halt after N retries; a permanent fault (schema/config) halts at once; `max_retries: 0` = halt-now | `[:replicant, :checkpoint_store, :retrying]` per attempt |
-| `max_command_retries: 5` | a persistent **pre-frame** replication-command error — slot exhaustion, a slot already active for another consumer, a forward-incompatible result — that otherwise reconnects forever | halt after N failed connect cycles; `max_command_retries: 0` = halt-now | `[:replicant, :connection, :command_error_halt]` on halt |
-| `failover: true` (PG17+) | enables an HA failover slot that survives a promoted standby | below PG17 halts `{:config, :failover_unsupported}`; an unpromoted synced slot halts fail-closed | — |
-
-Two scope notes for `max_command_retries`: it bounds only **pre-frame** errors — once
-the stream is flowing the counter resets on the first replication frame, so a later
-transient outage self-heals, and a server that never connects (connection refused) keeps
-retrying untouched — and it holds a **separate budget** from the checkpoint-store retry, so
-a store outage never trips the command watchdog. Full contracts:
-[usage rules](https://hexdocs.pm/replicant/usage-rules.html) ·
-[README](https://hexdocs.pm/replicant/readme.html).
-
-## Verify everything we just saw
-
-These assertions are the same ones the library's CI runs against this notebook (via
-`test/integration/livebook_getting_started_test.exs`), so this page can never
-silently drift from the code:
+Run the final cell to check the mirror, checkpoint, projected rows and
+logical messages against the expected values.
 
 ```elixir
 import ExUnit.Assertions

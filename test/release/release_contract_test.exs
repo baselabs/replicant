@@ -46,17 +46,21 @@ defmodule Replicant.ReleaseContractTest do
 
   test "snapshot release documents the halt, token contents, and conservative plugin policy" do
     root = Path.expand("../..", __DIR__)
-    usage = File.read!(Path.join(root, "usage-rules.md"))
-    assert usage =~ "with `:snapshot_no_publishable_columns` |"
-    assert File.read!(@changelog) =~ "[:replicant, :pipeline, :halted]"
+    recovery = File.read!(Path.join(root, "documentation/how-to/recover.md"))
+    assert recovery =~ "with `:snapshot_no_publishable_columns` |"
 
-    assert File.read!(Path.join(root, "lib/replicant/telemetry.ex")) =~
-             "[:replicant, :pipeline, :halted]"
+    changelog = File.read!(@changelog)
+    assert changelog =~ "[:replicant, :pipeline, :halted]"
+    assert changelog =~ "October 10, 2026 correction"
 
-    assert File.read!(Path.join(root, "docs/ROADMAP.md")) =~ "31 structure-only events"
-    assert File.read!(Path.join(root, "docs/ROADMAP.md")) =~ "October 10, 2026 correction"
+    telemetry = File.read!(Path.join(root, "lib/replicant/telemetry.ex"))
+    assert telemetry =~ "[:replicant, :pipeline, :halted]"
+    assert telemetry =~ "31 structure-only events"
 
-    for path <- ["README.md", "usage-rules.md", "lib/replicant/snapshot_progress.ex"] do
+    for path <- [
+          "documentation/topics/delivery/snapshot-coverage.md",
+          "lib/replicant/snapshot_progress.ex"
+        ] do
       assert File.read!(Path.join(root, path)) =~ "publication configuration"
     end
 
@@ -72,7 +76,7 @@ defmodule Replicant.ReleaseContractTest do
 
     assert adr in manifest["replicant"]["files"]
     assert adr in docs[:extras]
-    assert Enum.any?(docs[:groups_for_extras], fn {_group, pages} -> adr in pages end)
+    assert adr in docs[:groups_for_extras][:"Architecture decisions"]
   end
 
   test "package version advances past the preceding release" do

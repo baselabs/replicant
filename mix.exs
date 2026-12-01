@@ -78,7 +78,7 @@ defmodule Replicant.MixProject do
     [
       maintainers: ["rjpalermo"],
       files:
-        ~w(lib notebooks docs/INVARIANTS.md docs/ROADMAP.md docs/adr .formatter.exs mix.exs README* LICENSE LICENSES CHANGELOG* NOTICE NOTICE.license usage-rules.md CONTRIBUTING.md examples/README.md examples/replication_pipeline/README.md),
+        ~w(lib documentation docs/adr .formatter.exs mix.exs README.md LICENSE LICENSES/MIT.txt CHANGELOG.md NOTICE NOTICE.license usage-rules.md CONTRIBUTING.md examples/README.md examples/replication_pipeline/README.md),
       licenses: ["MIT"],
       links: %{
         "GitHub" => @source_url,
@@ -90,8 +90,6 @@ defmodule Replicant.MixProject do
 
   defp docs do
     [
-      # The README is the front page on HexDocs: value proposition, quick start,
-      # guarantees, compatibility. The `Replicant` module page carries the API.
       main: "readme",
       # Infra tags qualified Hex releases after registry read-back.
       source_ref: "baselabs_replicant-v#{@version}",
@@ -99,12 +97,19 @@ defmodule Replicant.MixProject do
       # No EPUB: it embeds the build time unless SOURCE_DATE_EPOCH is set.
       # Qualification retains HTML and Markdown for byte comparison at read-back.
       formatters: ["html", "markdown"],
-      # Four extras are named README.md; without explicit filenames ex_doc emits
-      # readme-1.html … readme-4.html and the front page (readme.html) does not exist.
+      # Four extras share the README.md basename. Give the three nested
+      # extras explicit filenames so Home keeps the default readme ID.
       extras: [
-        {"README.md", filename: "readme"},
-        "docs/INVARIANTS.md",
-        "docs/ROADMAP.md",
+        {"README.md", title: "Home"},
+        "documentation/tutorials/getting_started.livemd",
+        "documentation/topics/about/compatibility.md",
+        "documentation/topics/about/decoders.md",
+        "documentation/topics/delivery/invariants.md",
+        "documentation/topics/delivery/snapshot-coverage.md",
+        "documentation/how-to/reference-deployment.md",
+        "documentation/how-to/recover.md",
+        "documentation/how-to/upgrade.md",
+        "usage-rules.md",
         {"docs/adr/README.md", filename: "adr-index"},
         "docs/adr/0001-logical-decoding-messages-delivery-guarantees.md",
         "docs/adr/0002-multi-publication-per-pipeline.md",
@@ -116,18 +121,15 @@ defmodule Replicant.MixProject do
         "docs/adr/0008-casting-lenient-value-preserving-fallback.md",
         "docs/adr/0009-pglogical-wal2json-decoders.md",
         "docs/adr/0010-postgresql-server-support.md",
-        "notebooks/getting_started.livemd",
         {"examples/README.md", filename: "examples"},
-        {"examples/replication_pipeline/README.md", filename: "reference-deployment"},
-        "usage-rules.md",
+        {"examples/replication_pipeline/README.md", filename: "reference-pipeline-source"},
         "CHANGELOG.md",
         "CONTRIBUTING.md",
         "LICENSE",
         "NOTICE"
       ],
       groups_for_extras: [
-        "Invariants & ADRs": [
-          "docs/INVARIANTS.md",
+        "Architecture decisions": [
           "docs/adr/README.md",
           "docs/adr/0001-logical-decoding-messages-delivery-guarantees.md",
           "docs/adr/0002-multi-publication-per-pipeline.md",
@@ -140,13 +142,19 @@ defmodule Replicant.MixProject do
           "docs/adr/0009-pglogical-wal2json-decoders.md",
           "docs/adr/0010-postgresql-server-support.md"
         ],
-        Guides: [
-          "notebooks/getting_started.livemd",
+        Tutorials: ~r"^documentation/tutorials/",
+        "Topics: sources and compatibility": ~r"^documentation/topics/about/",
+        "Topics: delivery": ~r"^documentation/topics/delivery/",
+        "How-to": ~r"^documentation/how-to/",
+        Reference: ["usage-rules.md"],
+        Project: [
+          "CHANGELOG.md",
+          "CONTRIBUTING.md",
+          "LICENSE",
+          "NOTICE",
           "examples/README.md",
-          "examples/replication_pipeline/README.md",
-          "usage-rules.md"
-        ],
-        Project: ["CONTRIBUTING.md", "LICENSE", "NOTICE", "docs/ROADMAP.md"]
+          "examples/replication_pipeline/README.md"
+        ]
       ],
       groups_for_modules: [
         "Core API": [Replicant, Replicant.Sink, Replicant.Config],

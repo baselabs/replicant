@@ -1,0 +1,53 @@
+<!--
+SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+
+SPDX-License-Identifier: MIT
+-->
+
+# Recover a halted pipeline
+
+Use this guide when a pipeline stops delivering. Read the reason in
+`Replicant.Telemetry` and restore the conditions that let the pipeline resume
+from its durable checkpoint. A permanent halt requires an explicit restart.
+
+| Signal | Cause | Before restarting |
+|---|---|---|
+| `[:replicant, :sink, :failed]` | Sink callback fails. | Restore the destination and confirm the durable checkpoint. |
+| `:sink_too_slow` on `[:replicant, :connection, :disconnected]` | Received WAL outruns the durable checkpoint. | Improve sink throughput or adjust `max_inflight_lag` for available memory and retained WAL. |
+| `[:replicant, :connection, :slot_invalidated]` | The slot is lost or the source refuses replication with the requested settings. | Check the structural reason. Recover missing source coverage or reconcile the slot with the sink before resuming. |
+| `[:replicant, :connection, :command_error_halt]` | A pre-frame replication command exhausts its connect-cycle budget. | Check available slots, active consumers and server compatibility. |
+| `:session_identity_rejected` | The sink vetoes the actual replication session. | Point at the intended source or verify continuity before changing the accepted identity. |
+| `:slot_origin_rejected` or `:slot_origin_unavailable` | An append sink vetoes the origin, or slot origin state is missing or malformed. | Reconcile the append log with the origin before replay. |
+| `[:replicant, :checkpoint_store, :failed]` | Retry budget expires, or a permanent store fault occurs. | Restore the store or correct its schema or configuration. |
+| `[:replicant, :schema_change, :halted]` | The source shape changes destructively. | Adapt the sink. Use `c:Replicant.Sink.handle_schema_change/2` to admit the new shape only when the sink can apply it. |
+| `:snapshot_table_contended` | A snapshot window exhausts its contention attempts. | Backfill during a quieter period, or reduce `chunk_rows` for a keyed table. |
+| `:snapshot_column_list_conflict` | Requested publications or replication sets disagree on a table's projection. | Align the lists. Verify that any incomplete initial snapshot is safe to discard before recreating its slot. |
+| `[:replicant, :snapshot, :failed]` with `:snapshot_no_publishable_columns` | A table with columns has no stream-visible projection. | Publish at least one stream-visible column. The event names the table. |
+| `[:replicant, :snapshot, :failed]` (other) | Snapshot reading fails. | Check source connectivity and resume from the durable progress token if using incremental mode. |
+| `[:replicant, :stream, :spill_exhausted]` | Spill reaches the configured disk ceiling. | Free disk, resize the ceiling, or reduce the source transaction size. |
+| `:decode_failure` | Malformed input reaches the decoder or caster. | Check the WAL and source plugin. Keep payloads out of diagnostics. |
+| `:decoder_protocol_unsupported` or `:decoder_option_unsupported` | The installed plugin rejects the required protocol or startup options. | Install a [compatible build](../topics/about/compatibility.md). |
+| `:decoder_table_missing` | A discovered pglogical replication-set table is absent. | Restore the table or correct the set. |
+| `:server_version_unsupported` or `:failover_unsupported` | The source version cannot support the requested pipeline. | Check [compatibility](../topics/about/compatibility.md). |
+| `:slot_synced_unpromoted` | A synced failover slot belongs to an unpromoted standby. | Wait for promotion or connect to the primary. |
+
+If the slot no longer covers the durable checkpoint, verify what the sink
+misses before starting a replacement. A current-state mirror can use a fresh
+snapshot. Preserve or reconstruct missing append-log history from retained
+records before moving its checkpoint.
+
+## Understand the retry budgets
+
+`max_command_retries` counts failed connection cycles before the stream
+establishes. A zero budget halts on the first qualifying fault. The first
+replication frame resets the count. A transport that never establishes a
+connection keeps retrying under the connection policy.
+
+The checkpoint store has its own `max_retries` and `retry_backoff_ms`
+options. Transient reads cause paced reconnects. Transient writes block the
+applier while the store retries. Permanent schema or configuration faults
+halt immediately. A zero budget disables retries. Each retry emits
+`[:replicant, :checkpoint_store, :retrying]`.
+
+If `Replicant.start_link/1` returns an error before creating a pipeline, correct
+the option or callback reported by `Replicant.Config.validate/1` and try again.

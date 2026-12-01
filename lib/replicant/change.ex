@@ -4,14 +4,13 @@
 
 defmodule Replicant.Change do
   @moduledoc """
-  One row change within a `Replicant.Transaction`.
+  Represents a change delivered to a sink as part of a `Replicant.Transaction`
+  or a snapshot batch.
 
   ## Unchanged TOAST
-  An UPDATE that does not touch a TOASTed column sends a sentinel, not the value.
-  The sentinel is surfaced as a first-class `unchanged: [col]` list — it **never**
-  appears in `record`. A sink upserting the row must leave those columns
-  untouched. For sinks needing the full row on every UPDATE, document
-  `REPLICA IDENTITY FULL` upstream.
+  An UPDATE can omit a TOASTed value that it leaves unchanged. Replicant lists
+  that column in `unchanged` and omits it from `record`. Leave that column's
+  stored value intact when applying the change.
 
   ## Replica identity
   Under the default identity, a DELETE and an UPDATE's `old_record` carry only
@@ -19,8 +18,7 @@ defmodule Replicant.Change do
   FULL`.
 
   ## String keys
-  Column names in `record` / `old_record` are **binaries**, never atoms — a wide
-  or attacker-influenced schema must not exhaust the atom table.
+  Column names in `record` and `old_record` are strings.
   """
 
   @type op :: :insert | :update | :delete | :truncate | :snapshot
@@ -50,7 +48,11 @@ defmodule Replicant.Change do
   ]
 
   defmodule Column do
-    @moduledoc "Per-column metadata carried on a `Change` (mirrors the Relation message)."
+    @moduledoc """
+    Describes a delivered column using the source's relation metadata.
+    `type_modifier` is a signed 32-bit integer. PostgreSQL uses `-1`
+    when the column has no type modifier.
+    """
 
     @type t :: %__MODULE__{
             name: String.t() | nil,

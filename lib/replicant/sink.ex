@@ -4,68 +4,23 @@
 
 defmodule Replicant.Sink do
   @moduledoc """
-  The pluggable sink contract. A sink durably persists a transaction
-  AND its checkpoint atomically, returns the commit LSN, and is idempotent on the
-  transaction-granularity watermark (skip any `txn.commit_lsn <= checkpoint`;
-  upsert rows by table PK).
+  Implement this behavior to persist transactions and optional snapshot or
+  logical-message deliveries. Replicant validates the required callbacks at
+  startup for the configured delivery and checkpoint mode.
 
-  ## Callbacks
-
-  | callback | required | purpose |
+  | Callback | Required when | Purpose |
   |---|---|---|
-  | `c:handle_session_identity/2` | no | synchronously accept the actual replication-session identity before checkpoint lookup |
-  | `c:handle_slot_origin/2` | no | receive the typed consistent-point LSN a go-forward slot streams from (new or reused) before `START_REPLICATION` |
-  | `c:checkpoint/0` | in sink-owned mode | last durably-persisted commit LSN (`nil` = never). In **lib mode** (`:checkpoint_store` configured) the library owns the checkpoint and this callback is not required. |
-  | `c:handle_transaction/1` | **yes** | persist the txn + checkpoint atomically, return `{:ok, lsn}` |
-  | `c:handle_batch/1` | in batch-delivery mode | deliver N txns + checkpoint atomically |
-  | `c:handle_schema_change/2` | no | accept/decline a `SchemaChange`; default halts destructive |
-  | `c:sink_kind/0` | no | `:state_mirror` (default) or `:append_log` |
-  | `c:handle_snapshot/2` | no | persist a snapshot batch; redo-safe reset on `first_for_table?` |
-  | `c:handle_snapshot_complete/1` | no | snapshot handoff commit; persist `checkpoint := snapshot_lsn` |
-  | `c:snapshot_progress/0` | in incremental-snapshot mode | most recent persisted `context.progress` resume token (`nil` = no backfill; `:backfill_pending` = armed before the first chunk) |
-
-  Every callback is an `@optional_callback`, so any sink compiles clean under
-  `--warnings-as-errors` regardless of which it implements — the behaviour imposes no
-  compile-time obligation. Which callbacks are actually REQUIRED is enforced at start by
-  `Config`, per mode: `handle_transaction/1` (default sink-owned) or `handle_batch/1`
-  (batch-delivery mode), plus `checkpoint/0` in sink-owned mode. The
-  Assembler dispatches the optional ones via `function_exported?/3`, providing the
-  documented default. The snapshot callbacks gate in two pairs: `supports_snapshot?/1`
-  gates `snapshot: true` on `handle_snapshot/2` + `handle_snapshot_complete/1` BOTH being
-  present; `supports_incremental_snapshot?/1` gates `snapshot: [mode: :incremental]` on
-  `handle_snapshot/2` + `snapshot_progress/0` (`handle_snapshot_complete/1` is NOT
-  required for incremental).
-
-  ## Lib mode (non-transactional sinks)
-
-  When the pipeline is configured with `:checkpoint_store`, the library owns the
-  checkpoint: it reads it on connect and writes it (to a Postgres table) AFTER
-  `handle_transaction/1` returns `{:ok, _}`, then advances the ack. A lib-mode sink
-  therefore implements ONLY `handle_transaction/1` (persisting DATA; it still returns
-  `{:ok, lsn}` — the value is ignored: the library owns the checkpoint in lib mode) and need not
-  implement `checkpoint/0`. `Config` enforces `checkpoint/0` presence at start for
-  sink-owned mode. The guarantee is at-least-once, dup bounded to one transaction,
-  never loss — NOT effect-once (a non-transactional sink cannot dedup).
-
-  ## Batched checkpointing (lib mode)
-
-  When `:checkpoint_store` carries a `:batch` option, the library writes the checkpoint and
-  advances the slot ack once per BATCH of up to `max_transactions` transactions (or every
-  `max_delay_ms`, or when the batch's WAL span reaches an auto-derived lag-safety cap) — but
-  `handle_transaction/1` is still called PER TRANSACTION and the contract is unchanged. This
-  amortizes the per-transaction checkpoint-store round-trip. The trade-off is honest: a crash
-  or graceful stop mid-batch re-delivers up to one batch (dup ≤ `max_transactions`), never loss.
-  Absent `:batch`, checkpointing stays per-transaction (dup ≤ one transaction).
-
-  ## Batched delivery (sink-owned mode)
-
-  When the top-level `batch_delivery` config is set, delivery routes through `c:handle_batch/1`
-  instead of `c:handle_transaction/1`: the library accumulates committed transactions and hands
-  the sink a batch to persist (rows + checkpoint) in one atomic write. Because the write is
-  atomic, effect-once is PRESERVED (dup = 0), stronger than lib-mode batched checkpointing's
-  dup ≤ `max_transactions`. `batch_delivery` is sink-owned only (mutually exclusive with
-  `:checkpoint_store`) and requires the sink to implement `c:handle_batch/1`
-  (`supports_batch?/1`); a sink missing it is rejected at start (`:batch_unsupported`).
+  | `c:handle_transaction/1` | Per-transaction delivery | Persist one committed transaction and return its LSN. |
+  | `c:checkpoint/0` | Sink owns the checkpoint | Report a durable resume point or `nil` if fresh. |
+  | `c:handle_batch/1` | `:batch_delivery` is enabled | Commit changes and the last LSN of a transaction batch. |
+  | `c:handle_snapshot/2` | Either snapshot mode is enabled | Apply snapshot rows and perform a redo-safe reset on `first_for_table?`. |
+  | `c:handle_snapshot_complete/1` | Point-in-time snapshot | Persist the snapshot handoff LSN. |
+  | `c:snapshot_progress/0` | Sink owns incremental snapshot progress | Report durable progress or the pending state. |
+  | `c:handle_message/2` | `:messages` is enabled | Persist a non-transactional logical message. |
+  | `c:handle_session_identity/2` | Optional | Accept the actual replication session before checkpoint lookup. |
+  | `c:handle_slot_origin/2` | Optional | Accept an append pipeline's origin before streaming. |
+  | `c:sink_kind/0` | Optional | Declare `:state_mirror` (default) or `:append_log`. |
+  | `c:handle_schema_change/2` | Optional | Admit or decline a destructive schema change. |
   """
 
   @doc "Last durably-persisted commit LSN, for resume AND as the dedup watermark."
@@ -152,25 +107,15 @@ defmodule Replicant.Sink do
               {:ok, Replicant.lsn()} | {:error, term()}
 
   @doc """
-  Optional. Deliver a NON-TRANSACTIONAL logical-decoding message (`pg_logical_emit_message` with
-  `transactional => false`). Such a message arrives STANDALONE (no Begin/Commit bracket) and has
-  no PK or `commit_lsn` dedup key, so the guarantee is **at-least-once, duplicates possible** on a
-  reconnect between the `{:ok}` return and the checkpoint advancing — mirroring the lib-mode
-  `handle_transaction/1` downgrade. A transactional message (`transactional => true`) does NOT
-  route here: it rides `%Transaction.messages` and inherits the txn path's effect-once.
+  Deliver a non-transactional logical-decoding message when `messages: true`.
+  Delivery can repeat on reconnect. Deduplicate the durable effect on
+  `context.lsn`, which identifies the message's WAL record. An idempotency key
+  (for example `ash_onetime`'s `strategy :idempotency`) accepts a valid retry.
+  A one-time nonce rejects it.
 
-  Your `handle_message/2` MUST be idempotent — make the effect once by keying on the message's
-  LSN (`context.lsn`, unique per non-transactional WAL record) with an **idempotency** strategy
-  (e.g. `ash_onetime`'s `strategy :idempotency`), NOT a one-time nonce. Because delivery is
-  at-least-once, a lawful reconnect re-delivers the same LSN; a one-time-nonce admission would
-  *reject* that as a replay and fail the retry, dropping the effect. Idempotency turns the replay
-  into a durable no-op instead. (See `docs/INVARIANTS.md` §3, `README.md`, and ADR-0001 — the
-  guidance agrees across all three.)
-
-  On `:ok` / `{:ok, _}` the library advances the checkpoint to the message's LSN; a non-`:ok`
-  return (or a raise/throw/exit) halts the pipeline fail-closed. `context` carries `%{lsn: lsn}`.
-  Enabled by the top-level `messages: true` config; a sink missing this callback is rejected at
-  start (`:messages_unsupported`).
+  Return `:ok` or `{:ok, term}` to advance the checkpoint to the message LSN.
+  Any other result, raise, throw or exit halts the pipeline. Transactional
+  messages arrive in `Replicant.Transaction` with their enclosing transaction.
   """
   @callback handle_message(Replicant.Decoder.Messages.Message.t(), context) ::
               :ok | {:ok, term()} | {:error, term()}

@@ -4,24 +4,50 @@
 
 defmodule Replicant.Telemetry do
   @moduledoc """
-  Value-free `:telemetry.span/3` wrapper. Owns the metadata AND measurement contracts —
-  the single enforcement point for "no row values in telemetry" (Critical Rule 1). Each
-  permitted key carries a closed value-SHAPE contract, not just key-closure: an LSN is a
-  non-negative integer, a count is a non-negative integer, a duration is a non-negative
-  integer, a boolean is a boolean, a table/slot name is a string or a value-free nil
-  absent marker, and an error class is an atom. A key that is off-list, or on-list with
-  the WRONG shape (a row value smuggled in
-  as a string where an LSN belongs), raises rather than shipping a value downstream. The
-  shape-violation error renders only an allowed atom key and the value's TYPE — never the
-  value itself. Off-list errors elide the rejected keys as well, because map keys can be
-  attacker-controlled terms. The guard therefore cannot leak the bytes it exists to keep
-  out. Mirrors `arcadic`'s allowlist pattern.
+  Replicant emits 31 structure-only events for operators who monitor pipelines
+  and sinks. Event metadata and measurements use closed key and value-shape
+  allowlists. A rejected entry raises without including the rejected value.
 
-  `[:replicant, :pipeline, :halted]` fires before permanent pipeline teardown.
-  Measurements are empty; metadata contains `slot_name`, the structural `reason`
-  atom, and optional `kind`. Snapshot refusals also emit
-  `[:replicant, :snapshot, :failed]`; `:snapshot_no_publishable_columns` includes
-  the structural `table` name. Neither event includes predicate text or row values.
+  The table lists direct events. See `span/3` for the span API. A lag halt
+  emits a signed WAL-byte `lag` measurement on the disconnected event with
+  `reason: :sink_too_slow`. The pipeline halt event carries the reason alone
+  with its other structural metadata.
+
+  ## Events
+
+  | Event | Fires when | Measurements | Metadata |
+  | --- | --- | --- | --- |
+  | `[:replicant, :pipeline, :halted]` | A permanent halt begins before asynchronous teardown | None | `slot_name`, structural atom `reason`, optional atom `kind` |
+  | `[:replicant, :connection, :connected]` | The replication session connects or reconnects. | None | `kind` (`:primary` or `:standby`) |
+  | `[:replicant, :connection, :disconnected]` | The connection drops or the in-flight lag limit halts it | `lag` (halt only) | `reason` (halt only) |
+  | `[:replicant, :connection, :slot_active]` | Replication starts, or the incremental snapshot starts streaming. | None |. |
+  | `[:replicant, :connection, :slot_invalidated]` | Source checks or slot state prevent replication. | None | `reason` (`:failover_unsupported`, `:publication_missing`, invalidation class) |
+  | `[:replicant, :connection, :session_identity_rejected]` | The sink rejects the replication-session identity. | None | `reason: :session_identity_rejected` |
+  | `[:replicant, :connection, :command_error_halt]` | The pre-frame replication command exhausts its retry budget. | None | `attempt`, `max_retries`, `slot_name` |
+  | `[:replicant, :checkpoint, :advanced]` | The connection advances the acknowledgment. | None | `commit_lsn` (`kind: :idle` on the idle-advance path) |
+  | `[:replicant, :checkpoint_store, :read]` | The pipeline reads its library-owned checkpoint. | None | `slot_name`, `commit_lsn` (nil on a fresh slot) |
+  | `[:replicant, :checkpoint_store, :written]` | A library-owned checkpoint commits. | None | `slot_name`, `commit_lsn` |
+  | `[:replicant, :checkpoint_store, :batch_flushed]` | A batched checkpoint window flushes. | None | `slot_name`, `change_count`, `byte_size` (LSN span), `reason` |
+  | `[:replicant, :checkpoint_store, :retrying]` | A transient store fault triggers a retry. | None | `slot_name`, `attempt`, `max_retries` |
+  | `[:replicant, :checkpoint_store, :failed]` | A permanent or exhausted store fault halts delivery. | `duration` on individual checkpoint write failure | `slot_name`, `reason` |
+  | `[:replicant, :transaction, :assembled]` | A committed transaction is ready for delivery. | None | `commit_lsn`, `change_count`, `byte_size`, `lag_ms` |
+  | `[:replicant, :sink, :committed]` | The sink successfully applies a transaction. | `duration` | `commit_lsn` |
+  | `[:replicant, :sink, :batch_committed]` | The sink successfully applies an atomic batch. | `duration` | `commit_lsn`, `change_count`, `reason` |
+  | `[:replicant, :sink, :failed]` | The sink callback fails. | `duration` when timing the call | `reason` (for example `:sink_failed` or `:spill_io_failed`) |
+  | `[:replicant, :message, :received]` | The assembler handles a logical-decoding message. | None | `commit_lsn`, `byte_size`, `transactional` |
+  | `[:replicant, :schema_change, :additive]` | The assembler applies an additive schema change. | None | `table`, `kind: :additive` |
+  | `[:replicant, :schema_change, :halted]` | A destructive schema change halts the pipeline. | None | `table`, `kind: :destructive` |
+  | `[:replicant, :snapshot, :started]` | A snapshot or incremental backfill starts. | None | `commit_lsn` |
+  | `[:replicant, :snapshot, :resumed]` | An incremental backfill resumes from durable progress. | None | `slot_name` |
+  | `[:replicant, :snapshot, :table_completed]` | A table finishes snapshotting. | None | `table`, `change_count` |
+  | `[:replicant, :snapshot, :chunk_completed]` | A backfill chunk is applied. | None | `table`, `change_count` |
+  | `[:replicant, :snapshot, :chunk_retried]` | The reader discards a contended chunk and retries. | None | `table`, `reason: :snapshot_table_contended` |
+  | `[:replicant, :snapshot, :completed]` | The snapshot finishes and hands off to streaming. | `duration` | `commit_lsn`, `change_count` |
+  | `[:replicant, :snapshot, :failed]` | The snapshot or backfill fails. | None | `reason` (for example `:snapshot_failed` or `:snapshot_table_contended`), plus `table` on table-specific snapshot errors |
+  | `[:replicant, :stream, :committed]` | A streamed transaction commits. | None | `commit_lsn`, `byte_size` (`change_count` on the folded path) |
+  | `[:replicant, :stream, :aborted]` | A streamed transaction aborts. | None | `reason: :stream_abort` |
+  | `[:replicant, :stream, :spilled]` | The assembler flushes streamed changes to disk. | None | `byte_size`, `change_count` |
+  | `[:replicant, :stream, :spill_exhausted]` | The spill reaches its disk limit and halts the pipeline. | None | `byte_size`, `reason: :spill_exhausted` |
   """
 
   # Metadata (the 3rd arg): key => value-shape contract. Derived from every emission site.

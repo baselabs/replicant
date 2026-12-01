@@ -36,8 +36,7 @@ defmodule ReplicationPipeline.TelemetryLog do
   ]
 
   # The lag halt rides the DISCONNECT event (no dedicated event name); the halt
-  # itself is distinguished by its reason atom. See usage-rules.md's telemetry
-  # reference for the full table.
+  # itself is distinguished by its reason atom. See Replicant.Telemetry for the full table.
   @lag_halt_reason :sink_too_slow
 
   @lifecycle [

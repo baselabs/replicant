@@ -5,7 +5,7 @@
 defmodule Kino do
   @moduledoc """
   Headless test-only stub of the parts of [Kino](https://hexdocs.pm/kino) that
-  `notebooks/getting_started.livemd` calls, so the notebook's code cells can be
+  `documentation/tutorials/getting_started.livemd` calls, so the notebook's code cells can be
   extracted and evaluated by `Replicant.Integration.LivebookGettingStartedTest`
   WITHOUT a running Livebook server.
 

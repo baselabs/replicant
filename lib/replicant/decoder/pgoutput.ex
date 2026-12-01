@@ -4,7 +4,7 @@
 
 defmodule Replicant.Decoder.PgOutput do
   @moduledoc """
-  The `pgoutput` decoder — the default, byte-identical to 1.3.0.
+  Decodes logical replication frames using PostgreSQL's native pgoutput protocol.
 
   Thin behavior adapter over the vendored pgoutput byte parser (`Replicant.Decoder`);
   the wire grammar itself lives there. `start_options/1` reproduces the exact option
