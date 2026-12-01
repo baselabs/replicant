@@ -115,13 +115,13 @@ defmodule Replicant.PostgresSubstrateTest do
 
     action = yaml(".github/actions/postgres/action.yml")
     [check, manage] = action["runs"]["steps"]
-    assert check["name"] == "Check the public platform engine and pull its digest"
+    assert check["name"] == "Pull the platform engine this commit names"
     assert check["run"] =~ ~S|engine="$(cat .github/postgres.ref)"|
-    assert check["run"] =~ ~S|if [ "${engine##*@}" != "$current_digest" ]|
     assert check["run"] =~ ~s(docker pull "$engine")
-    assert check["run"] =~ "for attempt in range(3):"
-    assert check["run"] =~ "error.code != 429 and error.code < 500"
     refute check["run"] =~ "docker pull ghcr"
+    # The committed digest is the engine; no job compares it with a moving reference.
+    refute check["run"] =~ ":current"
+    refute check["run"] =~ "/etc/baselabs/postgres.ref"
     assert manage["if"] == "always() && (inputs.mode == 'stop' || success())"
 
     script = File.read!(Path.join(@root, "scripts/ci/postgres.sh"))
