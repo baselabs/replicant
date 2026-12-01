@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Change do
   @moduledoc """
   One row change within a `Replicant.Transaction`.

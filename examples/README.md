@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+
+SPDX-License-Identifier: MIT
+-->
+
 # replicant examples
 
 Runnable, minimal consumers that show how to integrate replicant end-to-end.

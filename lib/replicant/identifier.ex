@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Identifier do
   @moduledoc """
   Allowlist validation for Postgres identifiers `replicant` interpolates into slot

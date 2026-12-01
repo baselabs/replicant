@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.CommandErrorTest do
   # A6 — replication-command-error watchdog, live proof against real PG16.
   # async: false — it exhausts the shared server's replication-slot capacity, so it must

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Test.WriteOnlySink do
   @moduledoc "A lib-mode sink: declares @behaviour, implements ONLY handle_transaction/1 (checkpoint/0 is optional)."
   @behaviour Replicant.Sink

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Snapshotter do
   @moduledoc """
   Reads a consistent snapshot of the publication's tables (spec §4) on its own normal

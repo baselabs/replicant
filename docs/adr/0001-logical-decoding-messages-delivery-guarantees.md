@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+
+SPDX-License-Identifier: MIT
+-->
+
 # ADR-0001: Logical-decoding message delivery guarantees (transactional vs non-transactional)
 
 **Status:** Accepted

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Sink do
   @moduledoc """
   The pluggable sink contract. A sink durably persists a transaction

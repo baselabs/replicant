@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+
+SPDX-License-Identifier: MIT
+-->
+
 # ADR-0005: Spill is ephemeral non-fsync'd scratch, not a durable WAL
 
 **Status:** Accepted

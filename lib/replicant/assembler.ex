@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Assembler do
   @moduledoc """
   Assembles a stream of decoded pgoutput messages into a `Replicant.Transaction`

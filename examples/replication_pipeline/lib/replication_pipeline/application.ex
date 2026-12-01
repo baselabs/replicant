@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule ReplicationPipeline.Application do
   @moduledoc """
   Boots the destination connection, then the replicant pipeline against it.

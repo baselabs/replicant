@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Test.SnapshotSink do
   @moduledoc """
   A snapshot-capable ledger sink for the integration suite. `handle_snapshot/2` upserts

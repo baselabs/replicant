@@ -1,3 +1,7 @@
+-- SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+--
+-- SPDX-License-Identifier: MIT
+
 -- Source-server init: the watched table, the replication account, and the
 -- publication. Replicant creates the slot itself; the PUBLICATION is the
 -- operator's SQL (a pipeline naming a missing publication fails closed).

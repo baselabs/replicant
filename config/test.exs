@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 import Config
 
 # Plan 2's integration + crash-injection suites run only when REPLICANT_TEST_URL

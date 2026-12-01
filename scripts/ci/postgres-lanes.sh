@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 set -euo pipefail
 # This is the only reader of the compatibility declaration. Validate everything
 # before publishing any matrix output; callers may supply paths for contract tests.

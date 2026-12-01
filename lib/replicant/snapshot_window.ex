@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.SnapshotWindow do
   @moduledoc """
   Pure window algebra for the incremental backfill (spec §2/§4): per-table PK

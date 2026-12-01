@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 # CONTAINMENT, not size (Critical Rule 1 + credential hygiene): the example's
 # Docker build context is the REPO ROOT, and .gitignore does NOT gate a Docker
 # build. This working tree holds `.env` (secrets) and `erl_crash.dump` (an

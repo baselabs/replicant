@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.SnapshotCastingTest do
   @moduledoc """
   v1 snapshot ↔ stream TYPE CONVERGENCE (spec §2; tracker D5).

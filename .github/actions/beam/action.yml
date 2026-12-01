@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 name: Exact BEAM runtime
 description: Install the reader's exact Elixir and OTP versions and refuse a differing runtime.
 inputs:

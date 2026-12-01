@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 name: PostgreSQL substrate
 description: Own the job's disposable engine, compatibility servers, or example stack
 inputs:

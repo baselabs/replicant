@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.CheckpointStore do
   @moduledoc """
   The lib-owned checkpoint store (spec §7) for non-transactional sinks. A GenServer

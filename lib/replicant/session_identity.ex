@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.SessionIdentity do
   @moduledoc """
   Identity reported by PostgreSQL's `IDENTIFY_SYSTEM` command on the exact

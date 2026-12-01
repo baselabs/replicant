@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+
+SPDX-License-Identifier: MIT
+-->
+
 # Replicant
 
 [![Hex.pm](https://img.shields.io/hexpm/v/replicant.svg)](https://hex.pm/packages/replicant)
@@ -324,21 +330,12 @@ rejections are in [`usage-rules.md`](usage-rules.md). Two to alert on:
 - [Reference deployment](examples/replication_pipeline/README.md): a Postgres-to-Postgres
   bridge as one `docker compose up`, exercised by CI as the public sink API's canary.
 - [Changelog](CHANGELOG.md).
+- [Contributing](CONTRIBUTING.md).
 
 Qualification builds the package and docs for the selected release commit. Hex
 read-back verifies the exact qualified archives, and the served docs'
 `release.json` identifies that commit. GitHub releases retain both archives and
 their checksums. See the [publishing and verification guide](CONTRIBUTING.md#publishing-release-operator-only).
-
-## Development
-
-```bash
-mix deps.get --check-locked
-mix test                 # unit suite; set REPLICANT_TEST_URL for the integration suite
-mix quality              # format --check-formatted + credo --strict + dialyzer
-```
-
-See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Credits and license
 

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Test.PG16 do
   @moduledoc "Integration-substrate helpers: connection opts from REPLICANT_TEST_URL + enablement."
 

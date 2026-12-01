@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+
+SPDX-License-Identifier: MIT
+-->
+
 # ADR-0006: Fail-closed supervision — `:one_for_all` Pipeline + `:temporary` child
 
 **Status:** Accepted

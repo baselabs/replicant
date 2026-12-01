@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.MessageValueSafetyTest do
   @moduledoc """
   R03 adversarial value-safety tripwires (Critical Rule 1).

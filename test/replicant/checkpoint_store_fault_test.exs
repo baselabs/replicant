@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.CheckpointStoreFaultTest do
   # Fault-boundary tests that need NO live Postgres. Two fault classes that the
   # integration fault tests do NOT exercise (they inject via a Postgres CHECK

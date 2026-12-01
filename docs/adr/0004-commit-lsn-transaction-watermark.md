@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+
+SPDX-License-Identifier: MIT
+-->
+
 # ADR-0004: The commit-LSN transaction-granularity watermark (Critical Rule 3)
 
 **Status:** Accepted

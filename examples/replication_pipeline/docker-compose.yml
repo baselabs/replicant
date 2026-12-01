@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 # The reference stack: Postgres source → replicant pipeline (one OTP release,
 # one container) → Postgres destination, with a durable commit-LSN checkpoint.
 # Throwaway local-example values throughout; ports bind to 127.0.0.1 ONLY.

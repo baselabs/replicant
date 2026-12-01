@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.DecoderHaltsTest do
   @moduledoc "Live pglogical schema-drift and pgoutput replica-identity refusal coverage."
 

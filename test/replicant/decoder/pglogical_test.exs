@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Decoder.PglogicalTest do
   @moduledoc """
   Hand-built pglogical_output frames from the OBSERVED native wire grammar (pglogical

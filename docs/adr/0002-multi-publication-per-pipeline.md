@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+
+SPDX-License-Identifier: MIT
+-->
+
 # ADR-0002: Multi-publication per pipeline (discovery union + fail-closed existence check)
 
 **Status:** Accepted

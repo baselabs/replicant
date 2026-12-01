@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.SchemaChange do
   @moduledoc """
   Classification of a `Relation` diff (spec §9): **additive** (new column —

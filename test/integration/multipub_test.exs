@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.MultiPubTest do
   @moduledoc """
   Integration marquee for the A3 multi-publication feature (decision #18 / #19).

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 # Selects the tests the quick workflow runs for a branch: every changed test file, plus every
 # test file that names a module defined in a changed library file or in a library file that
 # depends on one directly. A deleted or renamed library file counts with the modules it

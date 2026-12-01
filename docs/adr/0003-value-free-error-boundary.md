@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+
+SPDX-License-Identifier: MIT
+-->
+
 # ADR-0003: The value-free error, log, and telemetry boundary (Critical Rule 1)
 
 **Status:** Accepted

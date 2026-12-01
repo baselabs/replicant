@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Decoder.Plugin do
   @moduledoc """
   The decoder behavior behind the replication stream (ADR-0009).

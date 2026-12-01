@@ -1,11 +1,18 @@
+<!--
+SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+
+SPDX-License-Identifier: MIT
+-->
+
 # Contributing to Replicant
 
-Thank you for your interest in contributing to Replicant!
+This guide covers the toolchain, checks, and release workflow for Replicant contributors.
 
 ## Prerequisites
 
 - **Elixir** and **Erlang/OTP** at the exact versions in
   [`.tool-versions`](https://github.com/baselabs/replicant/blob/main/.tool-versions).
+- **pipx** to run the pinned REUSE linter through `mix check`.
 - **PostgreSQL** with `wal_level=logical` for integration tests, on any supported major:
   the platform engine named in [`.github/postgres.ref`](.github/postgres.ref) or a
   compatibility major listed in [`.github/postgres-lanes.json`](.github/postgres-lanes.json).
@@ -18,6 +25,7 @@ Thank you for your interest in contributing to Replicant!
 git clone https://github.com/baselabs/replicant.git
 cd replicant
 mix deps.get --check-locked
+mix check --except ex_unit
 mix test
 ```
 
@@ -31,18 +39,18 @@ through the `kci/` landing (see [CI](#ci) below); running them locally first is 
 3. These are the checks CI runs on a maintainer's landing candidate:
 
 ```bash
-mix format                        # Format code
-mix credo --strict                # Lint
-mix compile --warnings-as-errors  # Zero warnings
-mix test                          # Run tests
-mix dialyzer                      # Type checking
-mix audit                         # Dependency + Hex advisory audit
-# or all quality gates at once:
-mix quality
+mix audit
+mix check --except ex_unit
+mix test
+mix dialyzer
 ```
 
 4. Update `CHANGELOG.md` under `[Unreleased]`.
 5. Open a Pull Request against `main`.
+
+`mix check` checks formatting, compiles with warnings as errors, runs strict
+Credo and Sobelow, builds HexDocs with warnings as errors, and runs REUSE lint.
+CI runs the dependency audits, ExUnit, and Dialyzer in their existing lanes.
 
 ### The reference example
 
@@ -57,8 +65,8 @@ mix deps.audit --path examples/replication_pipeline
 cd examples/replication_pipeline
 mix deps.get --check-locked
 mix hex.audit
-mix format --check-formatted && mix compile --warnings-as-errors \
-  && mix credo --strict && mix dialyzer
+mix check --except ex_unit
+mix dialyzer
 docker compose up -d --build       # the full stack (source → pipeline → dest)
 ```
 

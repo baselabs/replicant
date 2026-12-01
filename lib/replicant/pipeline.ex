@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Pipeline do
   @moduledoc """
   Per-pipeline `Supervisor` (spec §4): supervises the `Replicant.AssemblerServer`

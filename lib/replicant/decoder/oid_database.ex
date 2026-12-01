@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Decoder.OidDatabase do
   @moduledoc """
   Maps a numeric PostgreSQL type ID to a descriptive string.

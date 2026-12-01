@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Test.ParitySink do
   @moduledoc """
   A recording sink for the decoder-parity harness (ADR-0009): records the FULL

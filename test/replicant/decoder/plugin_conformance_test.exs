@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Decoder.PluginConformanceTest do
   @moduledoc """
   Conformance against captured pglogical protocol-1 frames. The fixture names

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.MessagesTest do
   @moduledoc """
   Integration marquees for the A2 logical-decoding-messages feature (spec §6.3, §7.1, §7.2,

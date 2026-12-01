@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+
+SPDX-License-Identifier: MIT
+-->
+
 # ADR-0009: Decoders for the pglogical and wal2json output plugins (PostgreSQL 9.6 to 14)
 
 **Status:** Superseded by [ADR-0010](0010-postgresql-server-support.md) on 2026-11-27.

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.DecoderCrashResumeTest do
   @moduledoc """
   ADR-0009's crash-injection marquee (loss = 0, effect-dup = 0 through an

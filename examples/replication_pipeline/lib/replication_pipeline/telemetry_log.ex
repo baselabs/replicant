@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule ReplicationPipeline.TelemetryLog do
   @moduledoc """
   Value-free telemetry logger on replicant's halt-signal and lifecycle events

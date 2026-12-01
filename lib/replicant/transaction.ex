@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Transaction do
   @moduledoc """
   A decoded, committed transaction: an ordered list of `Replicant.Change` rows

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 name: Quick
 
 # Give work branches feedback before landing. The qualified check on kci/** decides landing.
@@ -22,6 +26,7 @@ jobs:
     timeout-minutes: 6 # Green run 46149326469: quick 2m42s
     env:
       MIX_ENV: test
+      MIX_OS_CONCURRENCY_LOCK: "0" # Remove when pinned Elixir includes the Mix build-lock fix.
     steps:
       # The selector needs the merge base with the default branch.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -38,9 +43,7 @@ jobs:
           otp: ${{ steps.toolchain.outputs.otp }}
 
       - run: mix deps.get --check-locked
-      - run: mix format --check-formatted
-      - run: mix compile --warnings-as-errors
-      - run: mix credo --strict
+      - run: mix check --except ex_unit
 
       - name: Select the tests that cover this branch
         id: select

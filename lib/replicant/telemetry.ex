@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Telemetry do
   @moduledoc """
   Value-free `:telemetry.span/3` wrapper. Owns the metadata AND measurement contracts —

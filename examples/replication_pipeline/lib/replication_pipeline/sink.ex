@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule ReplicationPipeline.Sink do
   @moduledoc """
   The example's transactional sink: the orders replica, a value-free receipts

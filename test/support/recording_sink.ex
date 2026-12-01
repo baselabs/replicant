@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Test.RecordingSink do
   @moduledoc """
   A minimal test sink: implements ONLY the two mandatory callbacks. Used to prove

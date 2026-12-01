@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.AssemblerServer do
   @moduledoc """
   The serial process shell over the pure `Replicant.Assembler` (spec §4). Receives

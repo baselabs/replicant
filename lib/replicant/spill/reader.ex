@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Spill.Reader do
   @moduledoc """
   A lazy, SINGLE-PASS `Enumerable` over a spilled transaction's changes (spec §5): it streams the
@@ -79,11 +83,12 @@ defmodule Replicant.Spill.Reader do
     end
   end
 
+  # Spill.append/3 writes uncompressed frames to the pipeline's private spill directory.
+  # The reader decodes with :safe and accepts only the expected frame shape.
+  # sobelow_skip ["Misc.BinToTerm"]
   defp decode_frame(bin) do
-    # :safe forbids atom/fun creation from disk bytes. Also validate the frame SHAPE at this at-rest
-    # deserialization boundary: a valid :safe term of the WRONG shape (corruption, or a tampered 0600
-    # file) must fail value-free as :spill_io_failed HERE, not slip through to a misattributed
-    # MatchError in raw_stream's {subxid, _} destructure (→ :sink_failed). Any failure → Spill.Error.
+    # Reject a corrupt frame here as :spill_io_failed so a wrong shape cannot
+    # raise a MatchError in raw_stream/1 and be reported as :sink_failed.
     case :erlang.binary_to_term(bin, [:safe]) do
       {subxid, %Replicant.Change{}} = frame when is_integer(subxid) -> frame
       _ -> raise Spill.Error, reason: :spill_io_failed

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.QueryBuilderCompatTest do
   # 1.5.0 removed `table_columns/0` and widened `table_columns_for/1` rows, which
   # broke AshReplicant.Coverage (it calls both and matches the six-column 1.4.x

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.SnapshotProgress do
   @moduledoc """
   The incremental-backfill progress token (spec §6.2): a pure struct tracking the
@@ -114,6 +118,10 @@ defmodule Replicant.SnapshotProgress do
   # (a progress-store-write-gated DoS). Value-free reject (spec §6.2/§9).
   def decode(<<131, 80, _rest::binary>>), do: {:error, :snapshot_progress_invalid}
 
+  # Resume tokens come from the checkpoint store or sink. Decoding refuses compressed ETF,
+  # checks the version and field shapes, and leaves SQL identifiers to fresh discovery.
+  # The resume path uses arity-checked bounds only as query parameters.
+  # sobelow_skip ["Misc.BinToTerm"]
   def decode(bin) when is_binary(bin) do
     case :erlang.binary_to_term(bin, [:safe]) do
       {:replicant_snapshot_progress, @version, %{} = map} -> from_map(map)

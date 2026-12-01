@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule ReplicationPipeline.Health do
   @moduledoc """
   Liveness for the release container: a fail-closed halt (ADR-0006) tears the

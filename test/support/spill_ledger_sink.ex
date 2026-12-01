@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Test.SpillLedgerSink do
   @moduledoc "Transactional spill test sink: consumes txn.changes LAZILY (single-pass) within the DB txn; rows+checkpoint atomic; append-only sp_sink_calls ledger per delivered txn."
   @behaviour Replicant.Sink

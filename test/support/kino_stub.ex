@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Kino do
   @moduledoc """
   Headless test-only stub of the parts of [Kino](https://hexdocs.pm/kino) that

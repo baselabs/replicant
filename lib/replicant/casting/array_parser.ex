@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Casting.ArrayParser do
   @moduledoc """
   Parser for PostgreSQL array literals (`array_out` output).

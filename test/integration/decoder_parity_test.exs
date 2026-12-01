@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.DecoderParityTest do
   @moduledoc """
   Compares pgoutput and pglogical delivery on the same supported server. The

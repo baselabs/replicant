@@ -1,3 +1,7 @@
+-- SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+--
+-- SPDX-License-Identifier: MIT
+
 -- Destination schema: the replica table, the value-free receipts ledger
 -- (one row per delivered change; columns are exactly commit_lsn/schema/
 -- table/op — Critical Rule 1: there is deliberately NO value-bearing column),

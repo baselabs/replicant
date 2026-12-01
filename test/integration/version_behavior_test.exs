@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Integration.VersionBehaviorTest do
   @moduledoc """
   Cross-version transport + version-gated failover coverage (ticket R05, spec §12 Definition

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Decoder.Messages do
   @moduledoc """
   Decoded representations of each `pgoutput` replication message.

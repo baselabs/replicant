@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.IncrementalSnapshotTest do
   @moduledoc """
   Integration marquee I for the incremental snapshot (Task 11): resume effect-once,

@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+
+SPDX-License-Identifier: MIT
+-->
+
 # Architecture Decision Records
 
 Product-shaping decisions (contracts, data model, architecture, security posture) that a bare

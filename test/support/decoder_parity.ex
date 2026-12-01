@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Test.DecoderParity do
   @moduledoc """
   Shared live fixture for comparing pgoutput and pglogical. The transaction

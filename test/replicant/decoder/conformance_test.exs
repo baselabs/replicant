@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Decoder.ConformanceTest do
   @moduledoc """
   Real-pgoutput byte conformance (spec §12.1).

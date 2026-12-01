@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 # Build pglogical against the pinned upstream PostgreSQL image. The final image
 # contains only the plugin files staged by make install. Installing the exact
 # server headers from PGDG's archive keeps the plugin on the base image's ABI.

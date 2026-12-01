@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.ReleasePublicSurfaceTest do
   # The 1.2.0 candidate must actually carry the R01-R05 fixed surfaces, proven by
   # SEMANTIC assertions rather than source text greps: a comment or dead string can satisfy

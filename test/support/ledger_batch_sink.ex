@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Test.LedgerBatchSink do
   @moduledoc """
   A transactional batch-delivery sink (spec §6). `handle_batch/1` persists EVERY transaction's

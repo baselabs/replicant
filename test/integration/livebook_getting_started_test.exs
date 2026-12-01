@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Integration.LivebookGettingStartedTest do
   @moduledoc """
   Executes `notebooks/getting_started.livemd` end to end against a LIVE PostgreSQL so the

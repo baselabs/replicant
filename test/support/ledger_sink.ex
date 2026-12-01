@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Test.LedgerSink do
   @moduledoc """
   A transactional LSN-watermark sink for the crash-injection suite (spec §6). Each

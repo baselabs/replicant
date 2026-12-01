@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+
+SPDX-License-Identifier: MIT
+-->
+
 # replicant usage rules
 
 _A framework-agnostic Elixir CDC consumer for Postgres logical replication (`pgoutput`)._

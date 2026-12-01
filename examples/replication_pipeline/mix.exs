@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule ReplicationPipeline.MixProject do
   use Mix.Project
 
@@ -29,8 +33,10 @@ defmodule ReplicationPipeline.MixProject do
       # Destination client (mirrors the library's own floor).
       {:postgrex, "~> 0.23"},
       # Static gates (same tooling as the library itself; dev/test only).
+      {:ex_check, "== 0.17.1", only: [:dev, :test], runtime: false},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
-      {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false}
+      {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
+      {:sobelow, "== 0.19.0", only: [:dev, :test], runtime: false}
     ]
   end
 end

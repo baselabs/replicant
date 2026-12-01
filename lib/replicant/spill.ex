@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Spill do
   @moduledoc """
   The single `File.*` boundary for consumer disk spill (spec §5/§6). Owns the per-slot spill

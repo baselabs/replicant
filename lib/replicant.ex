@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant do
   @moduledoc """
   Framework-agnostic Elixir CDC consumer for PostgreSQL 15 through 19 using

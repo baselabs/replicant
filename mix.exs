@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.MixProject do
   use Mix.Project
 
@@ -61,9 +65,11 @@ defmodule Replicant.MixProject do
       # to keep a vulnerable release.
       {:db_connection, ">= 2.10.3 and < 3.0.0-0"},
       # Dev/Test
-      {:ex_doc, "~> 0.31", only: :dev, runtime: false},
+      {:ex_doc, "~> 0.31", only: [:dev, :test], runtime: false},
+      {:ex_check, "== 0.17.1", only: [:dev, :test], runtime: false},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
+      {:sobelow, "== 0.19.0", only: [:dev, :test], runtime: false},
       {:mix_audit, "~> 2.1", only: [:dev, :test], runtime: false}
     ]
   end
@@ -72,7 +78,7 @@ defmodule Replicant.MixProject do
     [
       maintainers: ["rjpalermo"],
       files:
-        ~w(lib notebooks docs/INVARIANTS.md docs/ROADMAP.md docs/adr .formatter.exs mix.exs README* LICENSE* CHANGELOG* NOTICE usage-rules.md CONTRIBUTING.md examples/README.md examples/replication_pipeline/README.md),
+        ~w(lib notebooks docs/INVARIANTS.md docs/ROADMAP.md docs/adr .formatter.exs mix.exs README* LICENSE LICENSES CHANGELOG* NOTICE NOTICE.license usage-rules.md CONTRIBUTING.md examples/README.md examples/replication_pipeline/README.md),
       licenses: ["MIT"],
       links: %{
         "GitHub" => @source_url,
@@ -187,7 +193,6 @@ defmodule Replicant.MixProject do
 
   defp aliases do
     [
-      quality: ["format --check-formatted", "credo --strict", "dialyzer"],
       audit: ["deps.unlock --check-unused", "hex.audit", "deps.audit"]
     ]
   end

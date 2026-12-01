@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+
+SPDX-License-Identifier: MIT
+-->
+
 # Replicant — Feature Tracker
 
 **Updated:** 2026-11-29 · **Current release:** `2.1.0` (2026-11-29 UTC)

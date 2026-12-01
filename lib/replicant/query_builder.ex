@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.QueryBuilder do
   @moduledoc """
   Slot and publication SQL/command strings built from **validated** identifiers

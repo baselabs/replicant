@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.SlotOriginIntegrationTest do
   @moduledoc """
   R04 — the public `handle_slot_origin/2` contract, proven against a live PostgreSQL slot.

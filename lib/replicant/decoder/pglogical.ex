@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Decoder.Pglogical do
   @moduledoc """
   The `pglogical_output` binary-protocol decoder (pglogical 2.x, ADR-0009 §3).

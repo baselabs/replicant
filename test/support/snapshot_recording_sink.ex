@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Test.SnapshotRecordingSink do
   @moduledoc """
   A snapshot-capable recording sink for the plugin-decoder snapshot legs: records

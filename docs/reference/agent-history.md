@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+
+SPDX-License-Identifier: MIT
+-->
+
 # Agent instruction history
 
 Text moved byte-for-byte out of `AGENTS.md` on October 28, 2026, when the owner ruled that

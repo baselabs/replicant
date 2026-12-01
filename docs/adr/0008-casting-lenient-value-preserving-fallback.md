@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+
+SPDX-License-Identifier: MIT
+-->
+
 # ADR-0008: Casting contract — lenient value-preserving fallback for locale-dependent and unrepresentable types
 
 **Status:** Accepted

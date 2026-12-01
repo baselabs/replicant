@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 # The reference pipeline as one OTP release in one container.
 # Build context is the REPO ROOT (the example path-depends on replicant):
 #   docker compose build   (from examples/replication_pipeline)

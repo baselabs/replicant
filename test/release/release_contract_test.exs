@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.ReleaseContractTest do
   # Release identity is a public contract: the package version, the CHANGELOG's cut
   # release section, and the doc source-ref tag must agree, and the release must

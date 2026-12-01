@@ -1,5 +1,11 @@
 <!-- livebook:{"persist_outputs":true} -->
 
+<!--
+SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+
+SPDX-License-Identifier: MIT
+-->
+
 # Getting started with Replicant
 
 **Replicant** is a framework-agnostic Elixir CDC consumer for Postgres logical

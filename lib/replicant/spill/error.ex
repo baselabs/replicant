@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Spill.Error do
   @moduledoc """
   A value-free spill exception. Raised by `Replicant.Spill.Reader` on any `File`/`binary_to_term`

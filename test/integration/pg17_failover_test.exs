@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Integration.PG17FailoverTest do
   @moduledoc """
   PG17-only integration coverage (spec §12 Definition of Done). Tagged `:integration` +

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Supervisor do
   @moduledoc """
   The top `DynamicSupervisor` — one child per running pipeline (a

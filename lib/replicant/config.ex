@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Config do
   @moduledoc """
   Validates `Replicant.start_link/1` options and enforces the **go-forward-only

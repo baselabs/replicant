@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Snapshotter.Incremental do
   @moduledoc """
   The incremental-backfill chunk reader (spec §4): a `spawn_link`'ed process (dies

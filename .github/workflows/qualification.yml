@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 name: Qualification
 
 # Every qualification job, defined once. ci.yml calls it on a kci/<commit>
@@ -21,15 +25,15 @@ defaults:
     shell: bash
 
 jobs:
-  # Format, lint, compile warnings, the dependency audit and dialyzer read no database,
-  # so they run once here instead of in every matrix row.
+  # These checks read no database, so they run once here for the whole matrix.
   static:
     needs: toolchain
-    name: static (format, credo, compile, audit, dialyzer)
+    name: static (mix check, audit, dialyzer)
     runs-on: ubuntu-24.04
     timeout-minutes: 7 # Green run 44220063612: static 3m15s
     env:
       MIX_ENV: test
+      MIX_OS_CONCURRENCY_LOCK: "0" # Remove when pinned Elixir includes the Mix build-lock fix.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,9 +50,7 @@ jobs:
       - run: mix audit
       # Use the root's locked audit tool to inspect the example's own lockfile.
       - run: mix deps.audit --path examples/replication_pipeline
-      - run: mix format --check-formatted
-      - run: mix compile --warnings-as-errors
-      - run: mix credo --strict
+      - run: mix check --except ex_unit
       - run: mix dialyzer
 
   toolchain:
@@ -165,6 +167,7 @@ jobs:
     needs: toolchain
     env:
       EXPECTED_PG_MAJOR: ${{ needs.toolchain.outputs.engine-major }}
+      MIX_OS_CONCURRENCY_LOCK: "0" # Remove when pinned Elixir includes the Mix build-lock fix.
     name: Reference example (docker)
     runs-on: ubuntu-24.04
     timeout-minutes: 8 # Green run 44265557928: reference-example 3m33s
@@ -186,14 +189,12 @@ jobs:
       # Static gates for the example project: the "sink API canary" catches
       # static contract drift too — a wrong callback shape or type is red here
       # before the docker build runs.
-      - name: Example static gates (audit, format, compile, credo, dialyzer)
+      - name: Example static gates (audit, mix check, dialyzer)
         working-directory: examples/replication_pipeline
         run: |
           mix deps.get --check-locked
           mix hex.audit
-          mix format --check-formatted
-          mix compile --warnings-as-errors
-          mix credo --strict
+          mix check --except ex_unit
           mix dialyzer
 
       - name: Build and start the stack

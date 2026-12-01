@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Test.IncrementalSnapshotSink do
   @moduledoc """
   A `:state_mirror` sink for the incremental-snapshot crash-injection marquees

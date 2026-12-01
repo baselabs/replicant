@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Test.FailIfCompleteSink do
   def handle_snapshot_complete(_lsn), do: raise("must not be called in lib mode")
 end

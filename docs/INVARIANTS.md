@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+
+SPDX-License-Identifier: MIT
+-->
+
 # Replicant — binding invariants for a sink author
 
 These five invariants are the **contract between `replicant` and any sink / consumer**. They are

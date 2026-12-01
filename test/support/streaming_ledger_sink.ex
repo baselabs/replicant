@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Test.StreamingLedgerSink do
   @moduledoc "Transactional streaming test sink: rows + checkpoint atomic; append-only st_sink_calls ledger per delivered txn."
   @behaviour Replicant.Sink

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.CheckpointStoreTest do
   use ExUnit.Case, async: false
   @moduletag :integration

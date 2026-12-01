@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+
+SPDX-License-Identifier: MIT
+-->
+
 # Replicant — AI Agent & Contributor Guide
 
 How to work effectively in this repo. The Critical Rules are binding.
@@ -83,21 +89,16 @@ The commands below describe the CI gates. See [Testing](#testing) for the test c
 [Workflow](#workflow) for contribution and release responsibilities.
 
     mix deps.get --check-locked
-    mix format
-    mix credo --strict
-    mix compile --warnings-as-errors
+    mix check --except ex_unit
     mix test
     mix dialyzer
-    # or three of those gates at once — the alias is exactly
-    # `format --check-formatted` + `credo --strict` + `dialyzer`;
-    # `mix compile --warnings-as-errors` and `mix test` are NOT in it:
-    mix quality
+    mix audit
 
 Update `CHANGELOG.md` under `[Unreleased]`.
 
-**Qualification runs in CI, through the landing.** The repository has no pre-commit hook. Every check
-(format, credo, compile warnings, the dependency audit, dialyzer, `mix test` on supported
-PostgreSQL majors, docs and package, the reference example) is a job in
+**Qualification runs in CI, through the landing.** The repository has no pre-commit hook. Its
+jobs cover `mix check`, the dependency audit, Dialyzer, `mix test` on supported PostgreSQL
+majors, docs and package, and the reference example. They run in
 `.github/workflows/qualification.yml`. Maintainers land a commit through a `kci/<commit>`
 branch: `.github/workflows/ci.yml` runs those jobs once on it, and its final `qualified` job
 (which fails unless every job succeeded) is the verdict that moves `main`. A push to `main`
@@ -126,9 +127,10 @@ Make the change, commit with named paths, and use the route in [Build and test](
 If CI goes red, fix forward in the next commit.
 
 Push the work branch to run `.github/workflows/quick.yml` and read its result once it finishes.
-A newer push cancels the older run. Quick checks locked dependencies, formatting, compilation
-with warnings as errors, and Credo, then runs the tests `scripts/quick_tests.exs` selects against
-the pinned PostgreSQL engine. It selects changed tests and tests that cover changed, deleted or
+A newer push cancels the older run. Quick fetches locked dependencies and runs
+`mix check --except ex_unit`. It then runs the tests `scripts/quick_tests.exs`
+selects against the pinned PostgreSQL engine. The selector includes changed tests and tests
+that cover changed, deleted or
 renamed library modules and the direct dependents of changed library files. Changes to `mix.exs`,
 `mix.lock`, `.tool-versions`, `config/`, the test helper or test support select the whole suite on
 that engine. Ask for landing after the latest quick run is green. The `qualified` check on the
@@ -225,7 +227,8 @@ they touch a workflow, a Dockerfile, a release script or a secret.
 
 - **Tracked repository-only:** `AGENTS.md` (the contributor/agent contract; excluded from Hex).
 - **Tracked and Hex-published:** `README.md`, `CHANGELOG.md`,
-  `CONTRIBUTING.md`, `usage-rules.md`, `LICENSE`, `NOTICE`, `docs/INVARIANTS.md`,
+  `CONTRIBUTING.md`, `usage-rules.md`, `LICENSE`, `LICENSES/MIT.txt`, `NOTICE`,
+  `NOTICE.license`, `docs/INVARIANTS.md`,
   `docs/ROADMAP.md`, accepted decisions under `docs/adr/`, and the examples'
   READMEs (`examples/README.md`, `examples/replication_pipeline/README.md`).
   The example CODE under `examples/` is tracked repository-only.

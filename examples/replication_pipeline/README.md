@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+
+SPDX-License-Identifier: MIT
+-->
+
 # The reference pipeline — replicant as a durable Postgres→Postgres replicator
 
 The reference stack uses the checked BaseLabs PostgreSQL engine for both servers:

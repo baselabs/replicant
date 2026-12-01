@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 # A plain module (no @behaviour): checkpoint/0 is still a MANDATORY @callback at this
 # task's commit point (Task 10 moves it to @optional_callbacks), so declaring @behaviour
 # would fail `mix compile --warnings-as-errors`. Config.fetch_sink checks callbacks at

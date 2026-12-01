@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Replicant.Decoder.PgOutput do
   @moduledoc """
   The `pgoutput` decoder — the default, byte-identical to 1.3.0.
