@@ -15,11 +15,11 @@ defmodule Replicant.ReleaseContractTest do
   @published_digests Path.expand("../../scripts/release/published_packages.sha256", __DIR__)
   # The preceding release. Bumped as part of cutting each release; a version that fails
   # to advance past it reds here rather than re-minting an already-published version.
-  @previous_release "2.0.0"
+  @previous_release "2.1.0"
   # Immutable registry digest for the preceding release, recorded after read-back.
   # Held versions are compared with freshly built bytes before upload; they do not
   # rewrite this ledger.
-  @published_digest "357598f44fe5b74b6eaabbb8437b44c7eed19d3407fbef6811a0db057cba7acb"
+  @published_digest "7ed85578e077572251077372149d353fd7e4d09f1199b8c222739cfa568d4c0c"
 
   defp version, do: Mix.Project.config()[:version]
 
