@@ -5,7 +5,9 @@
 defmodule Replicant.Integration.LivebookGettingStartedTest do
   @moduledoc """
   Executes the getting-started Livebook in `documentation/tutorials/` against
-  live PostgreSQL on every qualification matrix row.
+  live PostgreSQL on every PG15+ qualification row. The plugin-decoder rows skip it
+  with a logged reason: its column-list and row-filter publication needs PG15+, and
+  its `messages: true` demo needs the PG14+ pgoutput option.
 
   It parses the `.livemd`, extracts its ` ```elixir ` code cells, drops the `Mix.install/1` setup
   cell (deps are already loaded in the test VM), concatenates the rest, and evaluates them with
