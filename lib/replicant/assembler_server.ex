@@ -19,7 +19,7 @@ defmodule Replicant.AssemblerServer do
   """
   use GenServer
 
-  alias Replicant.{Assembler, Telemetry, Transaction}
+  alias Replicant.{Assembler, Spill, Telemetry, Transaction}
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) do
@@ -94,6 +94,13 @@ defmodule Replicant.AssemblerServer do
         Keyword.get(opts, :streaming),
         Keyword.get(opts, :max_inflight_lag)
       )
+
+    # The assembler owns every file from open through the sink's lazy read.
+    # Sweep leftovers from a prior process before this process owns any files.
+    if asm.spill do
+      Process.flag(:trap_exit, true)
+      Spill.sweep_slot(Keyword.fetch!(asm.spill, :dir), slot_name)
+    end
 
     snapshot_window =
       case Keyword.get(opts, :snapshot_window) do
@@ -187,9 +194,8 @@ defmodule Replicant.AssemblerServer do
   # durable (dup-bound-of-one). A PERMANENT fault returns immediately (halt-now); a transient
   # fault retries up to `max_retries` with a `retry_backoff_ms` sleep, then returns {:error, _}
   # (→ `Assembler.apply_sink` halts). The self-driven halt is intentionally delayed until
-  # retries exhaust (up to `backoff × max_retries`); an external supervisor `:shutdown` still
-  # preempts the sleep (this non-trapping GenServer cannot delay its own teardown), so pipeline
-  # shutdown is never blocked.
+  # retries exhaust (up to `backoff × max_retries`). A spill-enabled assembler traps shutdown
+  # to clean its files, subject to the supervisor's shutdown timeout.
   #
   # The `write_fun` contract is exactly `CheckpointStore.write/2`'s: `:ok | {:error, Error.t()}`
   # (the store scrubs every Postgrex/DBConnection fault to a value-free `%Replicant.Error{}`
@@ -328,6 +334,11 @@ defmodule Replicant.AssemblerServer do
     do: {:noreply, %{state | floor_lsn: lsn}}
 
   @impl true
+  def handle_call(:reset_replication, _from, state) do
+    state = cancel_batch_timer(state)
+    {:reply, :ok, %{state | asm: Assembler.reset_replication(state.asm)}}
+  end
+
   # Post-halt: the teardown (spawned Supervisor.halt) is in flight and will terminate this
   # process; refuse the window call family so no chunk drains and no sink.handle_snapshot runs
   # during teardown. :window_reset is the established reload/stop signal the reader already
@@ -540,35 +551,24 @@ defmodule Replicant.AssemblerServer do
   end
 
   defp dispatch({:halt, reason, halted_asm}, _from, state) do
-    # Fail-closed: destructive schema change / sink write fault / unidentifiable relation.
-    # `reason` is already value-free. Terminate the whole pipeline permanently; cancel the
-    # flush timer and mark halted so a stale :batch_timeout cannot drive a store write during
-    # teardown (spec §9). Do NOT self-crash (a crash exit would race :one_for_all restart).
+    state = cancel_batch_timer(state)
+    asm = Assembler.reset_replication(halted_asm)
     Replicant.Supervisor.halt(state.slot_name, reason)
-    # Discard any open spill files: a halt tears the pipeline down without a reset cast, so the
-    # halted assembler's stream/batch spill files would leak on disk otherwise (spec §5 cleanup).
-    # The returned assembler is dropped — this process is terminating; we run the resets purely
-    # for the file-delete side effect.
-    _ = halted_asm |> Replicant.Assembler.reset_streams() |> Replicant.Assembler.reset_batch()
-    {:noreply, %{cancel_batch_timer(state) | halted: true}}
+    {:noreply, %{state | asm: asm, halted: true}}
   end
 
-  # The batch flush-timer fired. Guard on BOTH the terminal `halted` state AND a still-open
-  # batch: a stale timer (the batch already flushed by a count/span trigger, or the pipeline
-  # halted mid-retry) must be a no-op and never drive a store write during teardown (spec §9;
-  # connection.ex stale-timer precedent + the replicant-otp-async-lifetime-hygiene rule).
   @impl true
-  def handle_info(:batch_timeout, %{halted: true} = state), do: {:noreply, state}
-
-  def handle_info(:batch_timeout, state) do
-    if Assembler.batch_pending?(state.asm) do
-      do_flush(state, :max_delay_ms)
-    else
-      {:noreply, %{state | batch_timer: nil}}
-    end
-  end
+  def handle_info({:timeout, ref, :batch_timeout}, %{batch_timer: ref, halted: false} = state),
+    do: do_flush(%{state | batch_timer: nil}, :max_delay_ms)
 
   def handle_info(_other, state), do: {:noreply, state}
+
+  @impl true
+  def terminate(_reason, state) do
+    _ = cancel_batch_timer(state)
+    _ = Assembler.reset_replication(state.asm)
+    :ok
+  end
 
   # Flush the open batch: write ONE checkpoint at the batch's highest LSN and ack it. A write
   # fault halts fail-closed (buffer discarded, no ack). `:empty` (a stale timer with no open
@@ -592,12 +592,11 @@ defmodule Replicant.AssemblerServer do
     end
   end
 
-  # Arm the max_delay_ms flush timer once per batch (on the txn that OPENS the batch). Bound to
-  # the batch state: canceled on every flush, and its fire is guarded (see handle_info) so a
-  # stale timer never flushes a recovered/absent batch (spec §9; replicant-otp-async-lifetime).
+  # start_timer includes the reference in the timeout message. A cancellation
+  # can race an expired message already queued, so the handler also matches the ref.
   defp ensure_batch_timer(%{batch_timer: nil, asm: asm} = state) do
     delay = Keyword.fetch!(asm.batch, :max_delay_ms)
-    %{state | batch_timer: Process.send_after(self(), :batch_timeout, delay)}
+    %{state | batch_timer: :erlang.start_timer(delay, self(), :batch_timeout)}
   end
 
   defp ensure_batch_timer(state), do: state

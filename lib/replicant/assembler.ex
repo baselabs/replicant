@@ -1015,9 +1015,15 @@ defmodule Replicant.Assembler do
   def flush_batch(%__MODULE__{pending_lsn: nil}, _reason), do: :empty
 
   def flush_batch(%__MODULE__{} = asm, reason) do
-    if __MODULE__.Batch.sink_owned_batching?(asm),
-      do: __MODULE__.Batch.flush_sink_batch(asm, reason),
-      else: __MODULE__.Batch.flush_lib_batch(asm, reason)
+    result =
+      if __MODULE__.Batch.sink_owned_batching?(asm),
+        do: __MODULE__.Batch.flush_sink_batch(asm, reason),
+        else: __MODULE__.Batch.flush_lib_batch(asm, reason)
+
+    case result do
+      {:error, error, asm} -> {:error, error, reset_replication(asm)}
+      {:ok, _lsn, _asm} -> result
+    end
   end
 
   @doc "True when a batch is open (buffered, not yet flushed) — the flush-timer relevance guard (spec §9)."
@@ -1055,8 +1061,12 @@ defmodule Replicant.Assembler do
   @spec reset_streams(t()) :: t()
   def reset_streams(%__MODULE__{stream_txns: streams} = asm) do
     Enum.each(streams, fn {_xid, buf} -> buf.spill && Spill.discard(buf.spill) end)
-    %{asm | stream_txns: %{}, current_stream_xid: nil, spilled_total: 0}
+    %{asm | stream_txns: %{}, current_stream_xid: nil, spilled_total: 0, spill_fault: nil}
   end
+
+  @doc false
+  @spec reset_replication(t()) :: t()
+  def reset_replication(asm), do: asm |> reset() |> reset_batch() |> reset_streams()
 
   @doc """
   Record the per-stream floor (the Connection's first-frame `wal_end` — where PG actually began

@@ -385,6 +385,12 @@ defmodule Replicant.Connection do
   def handle_disconnect(state) do
     Telemetry.event([:replicant, :connection, :disconnected], %{}, %{})
 
+    # Retire the batch timer and both spill owners before reconnect reads
+    # the checkpoint. A flush already in progress may finish first.
+    if state.step == :streaming and (streaming?(state) or batches?(state)) do
+      GenServer.call(AssemblerServer.via(state.slot_name), :reset_replication, :infinity)
+    end
+
     # A6 watchdog increment: an ESTABLISHED-then-dropped connection is a command-fault candidate.
     # EXEMPT only the disconnect the store-retry timer itself paced, identified by the one-shot
     # `store_paced` marker set in `pace_store_retry`'s committed `{:noreply}` (the state postgrex
@@ -1624,11 +1630,6 @@ defmodule Replicant.Connection do
     # replays a half-received in-progress txn. Runs before the mode-specific seed/reset.
     if streaming?(state), do: reset_assembler_streams(state)
 
-    # Sweep THIS slot's spill subdir before the resumed stream (spec §5): removes any spill
-    # file a prior abnormal exit left. Per-slot and idempotent — safe here because no stream
-    # is active yet. A no-op when spill is not configured.
-    if spill_dir(state), do: Replicant.Spill.sweep_slot(spill_dir(state), state.slot_name)
-
     # Incremental: re-seat the snapshot window at THIS connect's epoch (start_streaming already
     # bumped frontier_epoch to the single-writer value). For a resumed-PLAIN stream (progress
     # :complete / :none+present, no reader) this clears any stale window a previous life left; for
@@ -1646,17 +1647,6 @@ defmodule Replicant.Connection do
       true -> :ok
     end
   end
-
-  # The configured spill directory from `streaming[:spill][:dir]`, or nil when spill is not
-  # configured. Used to sweep this slot's stale spill files at (re)connect setup.
-  defp spill_dir(%{streaming: streaming}) when is_list(streaming) do
-    case Keyword.get(streaming, :spill) do
-      spill when is_list(spill) -> Keyword.get(spill, :dir)
-      _ -> nil
-    end
-  end
-
-  defp spill_dir(_), do: nil
 
   defp reset_assembler_streams(state) do
     GenServer.cast(AssemblerServer.via(state.slot_name), {:reset_streams})

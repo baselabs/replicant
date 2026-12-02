@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Keep append-log slot acknowledgments at the delivered checkpoint when a batch
   is followed by a filtered transaction.
+- Cancel batch timers and release spill files on disconnect and delivery failure.
 
 ## [2.1.1] - 2026-12-01
 

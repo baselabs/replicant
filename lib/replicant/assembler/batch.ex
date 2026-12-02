@@ -196,12 +196,7 @@ defmodule Replicant.Assembler.Batch do
   def sink_batch_failed(asm, duration, reason \\ :sink_failed, shape \\ nil) do
     Telemetry.event([:replicant, :sink, :failed], %{duration: duration}, %{reason: reason})
 
-    # Delete the migrated spill files on the fault branch too (CV1): a flush fault halts fail-closed
-    # and the batch re-streams from the durable checkpoint (fresh files) on restart, so the buffered
-    # spill files must not orphan (cleartext row values at rest). Mirrors the {:ok} branch's cleanup
-    # + deliver_now's fault cleanup (dab7f2f); clearing the list keeps a later reset_batch idempotent.
-    Enum.each(asm.batch_spill_paths, &Spill.rm/1)
-    {:error, %Error{reason: reason, shape: shape}, %{asm | batch_spill_paths: []}}
+    {:error, %Error{reason: reason, shape: shape}, asm}
   end
 
   def flush_lib_batch(%Assembler{pending_lsn: lsn} = asm, reason) do
