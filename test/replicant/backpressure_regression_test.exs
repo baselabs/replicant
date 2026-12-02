@@ -202,6 +202,43 @@ defmodule Replicant.BackpressureRegressionTest do
     refute :sys.get_state(pid).halted
   end
 
+  @tag capture_log: true
+  test "an abnormal linked exit stops the spill-enabled assembler and removes its file", %{
+    dir: dir
+  } do
+    slot = "pressure_#{System.unique_integer([:positive])}"
+
+    pid =
+      start_supervised!(
+        {AssemblerServer,
+         slot_name: slot,
+         sink: Sink,
+         max_inflight_lag: 100,
+         streaming: [spill: [dir: dir, max_spill_bytes: 1000]]},
+        restart: :temporary
+      )
+
+    for {msg, bytes} <- [
+          {relation(), 0},
+          {%StreamStart{xid: 1, first_segment: true}, 0},
+          {%Insert{xid: 1, relation_id: 1, tuple_data: {"1"}}, 200}
+        ] do
+      GenServer.cast(pid, {:message, msg, bytes, self()})
+    end
+
+    assert %{asm: %{stream_txns: %{1 => %{spill: %{path: path}}}}} = :sys.get_state(pid)
+    assert File.exists?(path)
+    monitor = Process.monitor(pid)
+
+    spawn(fn ->
+      Process.link(pid)
+      exit(:linked_dependency_failed)
+    end)
+
+    assert_receive {:DOWN, ^monitor, :process, ^pid, :linked_dependency_failed}, 1000
+    refute File.exists?(path)
+  end
+
   test "spill reclaims streamed bytes before the combined resident ceiling halts", %{dir: dir} do
     budget = 1024 * 1024
 
