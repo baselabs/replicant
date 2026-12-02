@@ -10,6 +10,16 @@ Apply these rules when generating or reviewing a Replicant pipeline or sink.
 Read [compatibility](documentation/topics/about/compatibility.md) before choosing
 a source or changing dependencies.
 
+## Validate start options
+
+- Use the keys in the `Replicant.start_link/1` options table, once per list.
+  Replicant rejects unknown and duplicate keys in its own option lists.
+- Use booleans for `go_forward_only:`. Pass source and checkpoint connection
+  settings as Postgrex keyword lists.
+
+For example, set `origin: :none` and `go_forward_only: true`. The misspelling
+`orign: :none` and the string `go_forward_only: "true"` both cause startup to fail.
+
 ## Use a durable watermark
 
 - Commit sink-owned effects and their checkpoint together. Skip a transaction

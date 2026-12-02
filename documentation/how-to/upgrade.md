@@ -9,6 +9,21 @@ SPDX-License-Identifier: MIT
 Use this guide when upgrading Replicant, its PostgreSQL source, or the output
 plugin. For a source or plugin cutover, preserve the checkpoint on the same source.
 
+## Correct start options
+
+Compare the options you pass to `Replicant.start_link/1` with its options table.
+Remove unknown keys and correct misspellings such as `orign:` to `origin:`.
+Keep one entry per key, including in Replicant-owned nested settings. If you
+combine options from multiple lists, use `Keyword.merge/2` to choose the
+precedence explicitly.
+
+Set `go_forward_only:` to `true` or `false`. Omit it to use the `false` default.
+Adapters must pass a boolean when forwarding `go_forward_only:` to Replicant.
+Pass Postgrex options as keyword lists for both source and checkpoint
+connections. Omit `checkpoint_store[:table]` or `checkpoint_store[:progress_table]`
+to use the default table name. When supplied, each must be a valid PostgreSQL
+identifier.
+
 ## Migrate backpressure alerts
 
 - Replace `:sink_too_slow` alerts with `[:replicant, :connection, :stalled]`.

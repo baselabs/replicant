@@ -13,6 +13,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+
+- **Breaking:** `Replicant.start_link/1` rejects unknown and duplicate option
+  keys, including in Replicant-owned nested settings. `go_forward_only:` accepts
+  only booleans, connection settings must be keyword lists, and explicit
+  checkpoint table names must be valid identifiers. See the
+  [upgrade guide](documentation/how-to/upgrade.md#correct-start-options).
+
 ## [3.1.0] - 2026-12-02
 
 ### Added
