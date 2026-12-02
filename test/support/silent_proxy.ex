@@ -9,97 +9,110 @@ defmodule Replicant.Test.SilentProxy do
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
   def port(pid), do: GenServer.call(pid, :port)
   def blackhole(pid), do: GenServer.call(pid, :blackhole)
+  def release(pid), do: GenServer.call(pid, :release)
 
   @impl true
   def init(opts) do
-    Process.flag(:trap_exit, true)
     {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
     {:ok, {_, port}} = :inet.sockname(listener)
     owner = self()
-    acceptor = spawn_link(fn -> accept(listener, owner, opts) end)
-    {:ok, %{listener: listener, port: port, acceptor: acceptor, workers: []}}
+    spawn_link(fn -> accept(listener, owner) end)
+
+    {:ok, %{port: port, upstream: {opts[:hostname], opts[:port]}, peers: %{}, held: %{}}}
   end
 
   @impl true
   def handle_call(:port, _, state), do: {:reply, state.port, state}
 
-  def handle_call(:blackhole, _, state) do
-    Enum.each(state.workers, fn worker ->
-      if Process.alive?(worker) do
-        ref = make_ref()
-        send(worker, {:blackhole, self(), ref})
+  def handle_call(:blackhole, _, %{peers: peers, held: held} = state)
+      when map_size(peers) == 2 and map_size(held) == 0 do
+    # Keep both halves open while dropping bytes in both directions. Closing the
+    # old client socket must leave its server peer holding the replication slot.
+    {:reply, :ok, %{state | peers: %{}, held: peers}}
+  end
 
-        receive do
-          {:blackholed, ^ref} -> :ok
-        after
-          1000 -> raise "proxy did not blackhole"
+  def handle_call(:release, _, state) do
+    held =
+      Map.reject(state.held, fn
+        {socket, {:server, _client}} ->
+          :gen_tcp.close(socket)
+          true
+
+        {_socket, {:client, _server}} ->
+          false
+      end)
+
+    {:reply, :ok, %{state | held: held}}
+  end
+
+  @impl true
+  def handle_info({:accepted, client}, %{upstream: {host, port}} = state) do
+    {:ok, server} =
+      :gen_tcp.connect(String.to_charlist(host), port, [:binary, active: false], 2_000)
+
+    :ok = :inet.setopts(client, active: :once)
+    :ok = :inet.setopts(server, active: :once)
+
+    peers =
+      state.peers
+      |> Map.put(client, {:client, server})
+      |> Map.put(server, {:server, client})
+
+    {:noreply, %{state | peers: peers}}
+  end
+
+  def handle_info({:tcp, socket, bytes}, state) do
+    case Map.fetch(state.peers, socket) do
+      {:ok, {_side, peer}} ->
+        case :gen_tcp.send(peer, bytes) do
+          :ok -> rearm(socket, state)
+          {:error, _reason} -> closed(socket, state)
         end
+
+      :error ->
+        if Map.has_key?(state.held, socket), do: rearm(socket, state), else: {:noreply, state}
+    end
+  end
+
+  def handle_info({:tcp_closed, socket}, state), do: closed(socket, state)
+  def handle_info({:tcp_error, socket, _reason}, state), do: closed(socket, state)
+
+  defp rearm(socket, state) do
+    case :inet.setopts(socket, active: :once) do
+      :ok -> {:noreply, state}
+      {:error, _reason} -> closed(socket, state)
+    end
+  end
+
+  defp closed(socket, state) do
+    :gen_tcp.close(socket)
+    {entry, peers} = Map.pop(state.peers, socket)
+
+    peers =
+      case entry do
+        {_side, peer} ->
+          :gen_tcp.close(peer)
+          Map.delete(peers, peer)
+
+        nil ->
+          peers
       end
-    end)
 
-    {:reply, :ok, state}
+    {:noreply, %{state | peers: peers, held: Map.delete(state.held, socket)}}
   end
 
-  @impl true
-  def handle_info({:worker, pid}, state),
-    do: {:noreply, %{state | workers: [pid | state.workers]}}
-
-  def handle_info({:EXIT, pid, reason}, %{acceptor: pid} = state), do: {:stop, reason, state}
-
-  @impl true
-  def terminate(_, state) do
-    :gen_tcp.close(state.listener)
-    Process.exit(state.acceptor, :shutdown)
-    Enum.each(state.workers, &Process.exit(&1, :shutdown))
-  end
-
-  defp accept(listener, owner, opts) do
+  # The acceptor owns each client until handoff. The GenServer then owns both
+  # sockets for every connection, including quarantined halves. On shutdown
+  # its listener and peers close automatically, unblocking the linked acceptor.
+  defp accept(listener, owner) do
     case :gen_tcp.accept(listener) do
       {:ok, client} ->
-        worker = spawn(fn -> connect(opts) end)
-        :ok = :gen_tcp.controlling_process(client, worker)
-        send(worker, {:client, client})
-        send(owner, {:worker, worker})
-        accept(listener, owner, opts)
+        :ok = :gen_tcp.controlling_process(client, owner)
+        send(owner, {:accepted, client})
+        accept(listener, owner)
 
       {:error, :closed} ->
         :ok
-    end
-  end
-
-  defp connect(opts) do
-    receive do
-      {:client, client} ->
-        {:ok, server} =
-          :gen_tcp.connect(String.to_charlist(opts[:hostname]), opts[:port], [
-            :binary,
-            active: true
-          ])
-
-        :ok = :inet.setopts(client, active: true)
-        relay(client, server, false)
-    end
-  end
-
-  defp relay(client, server, dropping) do
-    receive do
-      {:blackhole, caller, ref} ->
-        # Model the server timing out its end of a VIP-moved connection without
-        # any FIN/RST reaching the client. New TCP connections still pass through.
-        :gen_tcp.close(server)
-        send(caller, {:blackholed, ref})
-        relay(client, server, true)
-
-      {:tcp, socket, bytes} ->
-        unless dropping, do: :gen_tcp.send(if(socket == client, do: server, else: client), bytes)
-        relay(client, server, dropping)
-
-      {:tcp_closed, ^server} when dropping ->
-        relay(client, server, dropping)
-
-      {:tcp_closed, _} ->
-        :gen_tcp.close(client)
-        :gen_tcp.close(server)
     end
   end
 end

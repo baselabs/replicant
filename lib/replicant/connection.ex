@@ -76,6 +76,7 @@ defmodule Replicant.Connection do
   # hot-path struct already at the maximum 31 flat fields (`Credo.Check.Warning.StructFieldAmount`;
   # a 32nd field crosses the BEAM boundary where a struct's internal map representation changes).
   @default_max_command_retries Replicant.CheckpointStore.default_max_retries()
+  @slot_recheck_ms 1_000
 
   @type step ::
           :disconnected
@@ -86,6 +87,7 @@ defmodule Replicant.Connection do
           | :decoder_table_discovery
           | :decoder_table_info
           | :invalidation_check
+          | :waiting_for_slot
           | :create_slot
           | :create_export_slot
           | :create_incremental_slot
@@ -353,7 +355,7 @@ defmodule Replicant.Connection do
          in_txn: false,
          open_streams: MapSet.new(),
          last_commit_lsn: 0,
-         flow: FlowControl.new(state.flow.receive_timeout),
+         flow: reset_flow(state.flow),
          # The frontier epoch is KEPT across (re)connect (monotonic; only `start_streaming`
          # bumps it) so a fresh window always adopts a strictly-higher epoch than any
          # in-flight pre-reconnect frontier cast (85672f1 stale-epoch class). The per-stream
@@ -380,9 +382,9 @@ defmodule Replicant.Connection do
     state = retire_stream(state)
 
     # A6 watchdog increment: an ESTABLISHED-then-dropped connection is a command-fault candidate.
-    # EXEMPT only the disconnect the store-retry timer itself paced, identified by the one-shot
-    # `store_paced` marker set in `pace_store_retry`'s committed `{:noreply}` (the state postgrex
-    # hands this callback). Consume it here so the NEXT disconnect counts. Keying on
+    # Exempt the receive watchdog disconnect and the disconnect the store-retry timer paced. The
+    # latter is identified by the one-shot `store_paced` marker committed by `pace_store_retry`.
+    # Consume it here so the next disconnect counts. Keying on
     # `store_retry_count` instead is WRONG: that counter is stale-nonzero after a store episode
     # (its reset in `handle_connect` is discarded on a command-error `{:disconnect}` — the same
     # state-revert that broke the original seam), so a command error during/after a store episode
@@ -398,30 +400,29 @@ defmodule Replicant.Connection do
     # `{:disconnect}` — the marker is the best available discriminator; the residual is off-by-one
     # in the conservative direction, in a rare concurrent-outage corner.
     ce = state.command_error
+    flow = state.flow |> disarm_health() |> clear_slot_wait()
+    watchdog_disconnect? = match?({:disconnect, _}, flow.watchdog_recovery)
 
     command_error =
-      if ce.store_paced,
+      if ce.store_paced or watchdog_disconnect?,
         do: %{ce | store_paced: false},
         else: %{ce | count: ce.count + 1}
 
-    cancel_feedback(state.flow)
-    cancel_health_timer(state.flow)
+    cancel_feedback(flow)
+    recovery = if watchdog_disconnect?, do: :reconnecting, else: flow.watchdog_recovery
 
     {:noreply,
      %{
        state
        | step: :disconnected,
          command_error: command_error,
-         flow: %{
-           state.flow
-           | paused: false,
-             timer: nil,
-             paused_at: nil,
-             health_timer: nil,
-             last_received: nil,
-             probing: false
-         }
+         flow: %{flow | paused: false, timer: nil, paused_at: nil, watchdog_recovery: recovery}
      }}
+  end
+
+  defp reset_flow(flow) do
+    fresh = FlowControl.new(flow.receive_timeout)
+    %{fresh | watchdog_recovery: flow.watchdog_recovery}
   end
 
   defp retire_stream(%{step: :streaming, flow: %{epoch: epoch}} = state)
@@ -481,7 +482,7 @@ defmodule Replicant.Connection do
       state
       | server_version_num: version,
         in_recovery: in_recovery,
-        flow: FlowControl.with_sender_timeout(state.flow, repl_int(sender_timeout))
+        flow: configure_sender_timeout(state, repl_int(sender_timeout))
     }
 
     cond do
@@ -525,10 +526,7 @@ defmodule Replicant.Connection do
     if MapSet.equal?(found, requested) do
       case decoder_kind(state) do
         :pgoutput ->
-          {:ok, sql} =
-            QueryBuilder.slot_invalidation_status(state.slot_name, state.server_version_num)
-
-          {:query, sql, %{state | step: :invalidation_check}}
+          check_slot(state)
 
         :pglogical ->
           # The sets exist; derive their member tables next (pglogical's own catalog),
@@ -560,10 +558,7 @@ defmodule Replicant.Connection do
     if Enum.all?(tables, &MapSet.member?(present, &1)) do
       state = set_decoder_cache(state, init_decoder_cache(group_relation_info(rows)))
 
-      {:ok, sql} =
-        QueryBuilder.slot_invalidation_status(state.slot_name, state.server_version_num)
-
-      {:query, sql, %{state | step: :invalidation_check}}
+      check_slot(state)
     else
       Telemetry.event([:replicant, :connection, :slot_invalidated], %{}, %{
         reason: :decoder_table_missing
@@ -717,10 +712,7 @@ defmodule Replicant.Connection do
       [] ->
         state = set_decoder_cache(state, init_decoder_cache(%{}))
 
-        {:ok, sql} =
-          QueryBuilder.slot_invalidation_status(state.slot_name, state.server_version_num)
-
-        {:query, sql, %{state | step: :invalidation_check}}
+        check_slot(state)
 
       tables ->
         {:ok, sql} = QueryBuilder.configured_table_info(tables)
@@ -783,6 +775,20 @@ defmodule Replicant.Connection do
   defp set_decoder_tables(%{decoder: d} = state, tables),
     do: %{state | decoder: %{d | discovered: tables}}
 
+  defp check_slot(state) do
+    recovering? = state.flow.watchdog_recovery == :reconnecting
+
+    {:ok, sql} =
+      QueryBuilder.slot_invalidation_status(state.slot_name, state.server_version_num, recovering?)
+
+    {:query, sql, %{state | step: :invalidation_check}}
+  end
+
+  defp slot_status([[active | row]], %{flow: %{watchdog_recovery: :reconnecting}}),
+    do: {[coerce_status_row(row)], repl_bool(active) == true}
+
+  defp slot_status(rows, _state), do: {Enum.map(rows, &coerce_status_row/1), false}
+
   defp invalidation_check_flow(rows, state) do
     cond do
       lib_mode?(state) and state.checkpoint_state == :fault_permanent ->
@@ -796,7 +802,8 @@ defmodule Replicant.Connection do
         {:disconnect, :go_forward_required}
 
       true ->
-        classify_and_begin(Enum.map(rows, &coerce_status_row/1), state)
+        {rows, held?} = slot_status(rows, state)
+        classify_and_begin(rows, held?, state)
     end
   end
 
@@ -938,6 +945,10 @@ defmodule Replicant.Connection do
     keepalive_ack(wal_end, reply, state)
   end
 
+  # Postgrex has left COPY mode. Reconnect through the same assembler retirement
+  # and timer cancellation as a socket disconnect.
+  def handle_data(:done, _state), do: {:disconnect, :stream_ended}
+
   def handle_data(_other, state), do: {:noreply, state}
 
   @impl true
@@ -1012,34 +1023,24 @@ defmodule Replicant.Connection do
 
   def handle_info(
         {:receive_watchdog, token},
-        %{step: :streaming, flow: %{health_timer: {_, token}}} = state
+        %{step: :streaming, flow: %{paused: false, health_timer: {_, token}}} = state
       ) do
-    flow = state.flow
-    age = max(System.monotonic_time(:millisecond) - flow.last_received, 0)
-
-    cond do
-      flow.paused ->
-        {:noreply, arm_health(state)}
-
-      flow.probing and age >= flow.receive_timeout ->
-        Telemetry.event([:replicant, :connection, :receive_timeout], %{duration: age}, %{
-          slot_name: state.slot_name,
-          reason: :receive_timeout
-        })
-
-        {:disconnect, :receive_timeout}
-
-      true ->
-        Telemetry.event([:replicant, :connection, :health], %{duration: age}, %{
-          slot_name: state.slot_name
-        })
-
-        flow = schedule_health(%{flow | probing: true})
-        {:noreply, [encode_status_update(state.checkpoint_lsn, 1)], %{state | flow: flow}}
-    end
+    check_receive_health(state)
   end
 
-  def handle_info({:receive_watchdog, _token}, state), do: {:noreply, state}
+  def handle_info(
+        {:receive_watchdog_disconnect, token},
+        %{step: :streaming, flow: %{paused: false, watchdog_recovery: {:disconnect, token}}}
+      ) do
+    {:disconnect, :receive_timeout}
+  end
+
+  def handle_info(
+        {:watchdog_slot_recheck, token},
+        %{step: :waiting_for_slot, flow: %{slot_wait: {_, token, _}}} = state
+      ) do
+    check_slot(state)
+  end
 
   # Async ack: the AssemblerServer durably committed a txn ending at `lsn`.
   # Advance monotonically and report the new flush position. The in-memory advance
@@ -1071,18 +1072,19 @@ defmodule Replicant.Connection do
 
         {:ok, sql} = start_replication_sql(state, lsn)
 
-        {:stream, sql, [],
-         %{
-           arm_health(state)
-           | step: :streaming,
-             checkpoint_lsn: lsn,
-             received_lsn: lsn,
-             stream_floor_lsn: nil,
-             in_stream: false,
-             in_txn: false,
-             open_streams: MapSet.new(),
-             last_commit_lsn: 0
-         }}
+        state = %{
+          state
+          | step: :streaming,
+            checkpoint_lsn: lsn,
+            received_lsn: lsn,
+            stream_floor_lsn: nil,
+            in_stream: false,
+            in_txn: false,
+            open_streams: MapSet.new(),
+            last_commit_lsn: 0
+        }
+
+        {:stream, sql, [], arm_health(state)}
 
       {:error, _} ->
         Telemetry.event([:replicant, :checkpoint_store, :failed], %{}, %{
@@ -1499,7 +1501,7 @@ defmodule Replicant.Connection do
         state = %{state | flow: manage_stall_timer(state.flow)}
 
         if FlowControl.full?(state.flow, state.max_inflight_lag) do
-          flow = %{state.flow | paused: true, paused_at: System.monotonic_time(:millisecond)}
+          flow = pause_flow(state.flow)
           state = %{state | flow: flow}
           flow_event(:paused, state)
 
@@ -1554,33 +1556,124 @@ defmodule Replicant.Connection do
   defp cancel_stall_timer(%{stall_timer: {timer, _}}), do: Process.cancel_timer(timer)
   defp cancel_stall_timer(_flow), do: :ok
 
-  # Timer tokens fence both reconnects and re-arming after a deliberate pause.
-  # Only actual protocol frames prove health; sending feedback cannot do so.
+  defp configure_sender_timeout(state, sender_timeout) do
+    flow = FlowControl.with_sender_timeout(state.flow, sender_timeout)
+    timeout = flow.receive_timeout
+    # While decoding filtered WAL, the walsender may read a probe only at
+    # wal_sender_timeout/2. Allow another quarter interval (at least 100 ms).
+    minimum = div(sender_timeout, 2) + max(div(sender_timeout, 4), 100)
+
+    if sender_timeout > 0 and is_integer(timeout) and timeout < minimum do
+      Logger.warning(
+        "Replicant raised receive_timeout for slot #{state.slot_name} " <>
+          "from #{timeout}ms to #{minimum}ms for wal_sender_timeout=#{sender_timeout}ms"
+      )
+
+      %{flow | sender_timeout_ms: sender_timeout, effective_receive_timeout: minimum}
+    else
+      %{flow | sender_timeout_ms: sender_timeout}
+    end
+  end
+
+  # Timer tokens fence reconnects and deliberate pauses. Only received protocol
+  # frames prove health.
   defp received(%{flow: %{receive_timeout: :infinity}} = state), do: state
 
   defp received(state) do
-    %{
-      state
-      | flow: %{state.flow | last_received: System.monotonic_time(:millisecond), probing: false}
-    }
+    flow = %{state.flow | last_received: System.monotonic_time(:millisecond), probing: false}
+    %{state | flow: flow}
   end
 
-  defp arm_health(state) do
-    cancel_health_timer(state.flow)
+  defp arm_health(%{flow: %{receive_timeout: :infinity}} = state), do: state
+
+  defp arm_health(%{step: :streaming, flow: %{paused: false}} = state) do
     state = received(state)
-    %{state | flow: schedule_health(state.flow)}
+    schedule_health(state, div(state.flow.effective_receive_timeout, 2))
   end
 
-  defp schedule_health(%{receive_timeout: :infinity} = flow), do: %{flow | health_timer: nil}
+  defp check_receive_health(state) do
+    flow = state.flow
+    age = max(System.monotonic_time(:millisecond) - flow.last_received, 0)
+    half = div(flow.effective_receive_timeout, 2)
 
-  defp schedule_health(flow) do
+    cond do
+      age < half ->
+        {:noreply, schedule_health(state, half - age)}
+
+      flow.probing ->
+        Telemetry.event([:replicant, :connection, :receive_timeout], %{duration: age}, %{
+          slot_name: state.slot_name,
+          reason: :receive_timeout
+        })
+
+        # Postgrex handles a disconnect with its last committed callback state.
+        # Commit the one-shot marker before requesting the disconnect.
+        token = make_ref()
+        send(self(), {:receive_watchdog_disconnect, token})
+        flow = %{flow | health_timer: nil, watchdog_recovery: {:disconnect, token}}
+        {:noreply, %{state | flow: flow}}
+
+      true ->
+        Telemetry.event([:replicant, :connection, :health], %{duration: age}, %{
+          slot_name: state.slot_name
+        })
+
+        state = %{state | flow: %{flow | probing: true}}
+        state = schedule_health(state, flow.effective_receive_timeout - half)
+        {:noreply, [encode_status_update(state.checkpoint_lsn, 1)], state}
+    end
+  end
+
+  defp schedule_health(state, delay) do
     token = make_ref()
-    timer = Process.send_after(self(), {:receive_watchdog, token}, div(flow.receive_timeout, 2))
-    %{flow | health_timer: {timer, token}}
+    timer = Process.send_after(self(), {:receive_watchdog, token}, delay)
+    %{state | flow: %{state.flow | health_timer: {timer, token}}}
   end
 
-  defp cancel_health_timer(%{health_timer: {timer, _}}), do: Process.cancel_timer(timer)
-  defp cancel_health_timer(_flow), do: :ok
+  defp disarm_health(flow) do
+    case flow.health_timer do
+      {timer, _} -> Process.cancel_timer(timer)
+      nil -> :ok
+    end
+
+    %{flow | health_timer: nil, last_received: nil, probing: false}
+  end
+
+  defp pause_flow(flow) do
+    flow = disarm_health(flow)
+    %{flow | paused: true, paused_at: System.monotonic_time(:millisecond), watchdog_recovery: nil}
+  end
+
+  defp wait_for_slot(state) do
+    flow = state.flow
+    now = System.monotonic_time(:millisecond)
+
+    if flow.slot_wait == nil and flow.sender_timeout_ms == 0 do
+      Logger.warning(
+        "Replicant is waiting for slot #{state.slot_name} to become inactive " <>
+          "after a receive timeout; wal_sender_timeout is disabled"
+      )
+    end
+
+    started_at = if flow.slot_wait, do: elem(flow.slot_wait, 2), else: now
+
+    Telemetry.event(
+      [:replicant, :connection, :slot_release_wait],
+      %{duration: max(now - started_at, 0)},
+      %{slot_name: state.slot_name}
+    )
+
+    token = make_ref()
+    timer = Process.send_after(self(), {:watchdog_slot_recheck, token}, @slot_recheck_ms)
+    %{state | step: :waiting_for_slot, flow: %{flow | slot_wait: {timer, token, started_at}}}
+  end
+
+  defp clear_slot_wait(%{slot_wait: nil} = flow), do: flow
+
+  defp clear_slot_wait(%{slot_wait: {timer, _, _}} = flow) do
+    Process.cancel_timer(timer)
+    %{flow | slot_wait: nil}
+  end
 
   defp schedule_feedback(flow) do
     token = make_ref()
@@ -1808,12 +1901,9 @@ defmodule Replicant.Connection do
 
   # ---- connect matrix (spec §8): slot presence × checkpoint state × snapshot mode ----
 
-  # The unchanged sink-owned slot-classification decision (also the lib-mode path once
-  # the two fail-closed gates in :invalidation_check pass): map the invalidation-status
-  # rows to a connect action. Extracted from the `cond` only to keep that branch
-  # cyclomatically small (credo) — every branch here is the pre-lib-mode behavior,
-  # verbatim.
-  defp classify_and_begin(rows, state) do
+  # Check invalidation before waiting for a holder, then apply the normal
+  # checkpoint and snapshot rules once the slot is available.
+  defp classify_and_begin(rows, held?, state) do
     if synced_unpromoted?(rows, state) do
       # A slot SYNCED from a primary, observed on an UNPROMOTED standby (in_recovery). It cannot
       # be consumed until promotion — halt fail-closed with a distinct reason instead of the
@@ -1826,23 +1916,27 @@ defmodule Replicant.Connection do
       {:disconnect, :slot_synced_unpromoted}
     else
       case classify_slot_status(rows) do
-        :absent when state.checkpoint_lsn > 0 ->
-          # DATA GAP (spec §8): the sink has durable state (checkpoint > 0) but the slot
-          # is gone (dropped/rebuilt/restored-from-backup). A fresh slot would begin
-          # streaming at its creation LSN, silently skipping every transaction between
-          # the sink's checkpoint and now — unrecoverable loss. Halt fail-closed with a
-          # distinct data-gap signal; NEVER silently recreate. (An EMPTY checkpoint —
-          # nil or a §14.15 read-fault, both read as 0 — is a genuine first run / go
-          # forward and DOES create the slot below.)
+        :absent
+        when state.checkpoint_lsn > 0 or state.flow.watchdog_recovery == :reconnecting ->
+          # A live stream had this slot. Recreating it could skip retained WAL.
+          reason =
+            if state.checkpoint_lsn > 0,
+              do: :slot_missing_with_checkpoint,
+              else: :slot_missing_after_timeout
+
           Telemetry.event([:replicant, :connection, :slot_invalidated], %{}, %{reason: :data_gap})
-          Replicant.Supervisor.halt(state.slot_name, {:data_gap, :slot_missing_with_checkpoint})
+          Replicant.Supervisor.halt(state.slot_name, {:data_gap, reason})
           {:disconnect, :data_gap}
 
         :absent ->
           begin_absent_slot(state)
 
+        :ok when held? ->
+          {:noreply, wait_for_slot(state)}
+
         :ok ->
-          begin_present_slot(state)
+          flow = clear_slot_wait(state.flow)
+          begin_present_slot(%{state | flow: %{flow | watchdog_recovery: nil}})
 
         {:invalidated, reason} ->
           Telemetry.event([:replicant, :connection, :slot_invalidated], %{}, %{reason: reason})

@@ -41,7 +41,7 @@ defmodule Replicant.ConfigTest do
 
     assert {:ok, %{receive_timeout: 800}} = Config.validate(opts ++ [receive_timeout: 800])
 
-    for invalid <- [nil, false, 0, -1, 1, "800", 0.5] do
+    for invalid <- [nil, false, 0, -1, 1, "800", 0.5, 4_294_967_296] do
       assert {:error, :config_invalid} = Config.validate(opts ++ [receive_timeout: invalid])
     end
   end

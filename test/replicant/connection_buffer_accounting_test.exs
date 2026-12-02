@@ -5,7 +5,7 @@
 defmodule Replicant.ConnectionBufferAccountingTest do
   use ExUnit.Case, async: false
 
-  alias Replicant.Connection
+  alias Replicant.{Connection, FlowControl}
 
   test "payload bytes pause intake until the assembler drains without advancing the checkpoint" do
     slot = "buffer_pause_#{System.unique_integer([:positive])}"
@@ -44,6 +44,37 @@ defmodule Replicant.ConnectionBufferAccountingTest do
     refute state.flow.paused
     assert state.checkpoint_lsn == 1_000
     assert {:noreply, ^state} = Connection.handle_info({:flow_feedback, epoch, token}, state)
+  end
+
+  test "a pause cancels its receive timer and resume starts a fresh generation" do
+    slot = "buffer_watchdog_#{System.unique_integer([:positive])}"
+    {:ok, _} = Registry.register(Replicant.Registry, {slot, :assembler}, nil)
+    payload = <<?B, 2_000::64, 0::64, 7::32>>
+    token = make_ref()
+    message = {:receive_watchdog, token}
+    timer = Process.send_after(self(), message, 60_000)
+    on_exit(fn -> Process.cancel_timer(timer) end)
+
+    state = %Connection{
+      slot_name: slot,
+      step: :streaming,
+      max_inflight_lag: byte_size(payload),
+      flow: %{FlowControl.new(60_000) | health_timer: {timer, token}}
+    }
+
+    assert {:pause, [_ack], paused} = Connection.handle_data(frame(payload), state)
+    assert_receive {:"$gen_cast", {:message, _, _, _, {epoch, bytes, messages, _queue}}}
+    assert paused.flow.health_timer == nil
+    assert Process.read_timer(timer) == false
+    assert {:noreply, ^paused} = Connection.handle_info(message, paused)
+
+    assert {:resume, resumed} =
+             Connection.handle_info({:assembler_processed, epoch, bytes, messages}, paused)
+
+    {new_timer, new_token} = resumed.flow.health_timer
+    on_exit(fn -> Process.cancel_timer(new_timer) end)
+    assert new_token != token
+    assert {:noreply, ^resumed} = Connection.handle_info(message, resumed)
   end
 
   test "message count bounds a queue of tiny messages" do
@@ -128,7 +159,6 @@ defmodule Replicant.ConnectionBufferAccountingTest do
   end
 
   test "only fresh completed-frame credits reset the stall clock, and stale timers are ignored" do
-    alias Replicant.FlowControl
     flow = FlowControl.new() |> FlowControl.push(20) |> FlowControl.push(30)
     old = System.monotonic_time(:millisecond) - 10_000
     flow = %{flow | stall_since: old}

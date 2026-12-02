@@ -48,11 +48,14 @@ defmodule Replicant.BackpressureTest do
 
     telemetry_id = {__MODULE__, make_ref()}
 
-    :telemetry.attach(
+    :telemetry.attach_many(
       telemetry_id,
-      [:replicant, :connection, :stalled],
-      fn _, measurements, metadata, owner ->
-        send(owner, {:stalled, measurements, metadata})
+      [
+        [:replicant, :connection, :stalled],
+        [:replicant, :connection, :receive_timeout]
+      ],
+      fn [_, _, event], measurements, metadata, owner ->
+        send(owner, {event, measurements, metadata})
       end,
       owner
     )
@@ -101,7 +104,12 @@ defmodule Replicant.BackpressureTest do
       )
 
     PG16.wait_until(fn -> connection_state(slot).step == :streaming end)
+    PG16.wait_until(fn ->
+      match?([[backend, _]] when is_integer(backend), slot_status(ctrl, slot))
+    end)
+
     [[backend, initial_flush]] = slot_status(ctrl, slot)
+    {_, old_watchdog_token} = connection_state(slot).flow.health_timer
 
     Postgrex.query!(ctrl, "INSERT INTO #{table} VALUES (1, repeat('x', 300))", [])
     assert_receive {:sink_blocked, assembler}, 5000
@@ -116,6 +124,9 @@ defmodule Replicant.BackpressureTest do
     assert Replicant.FlowControl.queued_messages(paused.flow) <= 512
     assert SlowSink.checkpoint() == {:ok, nil}
     assert paused.flow.feedback_interval_ms == 750
+    assert paused.flow.health_timer == nil
+    connection = GenServer.whereis(Replicant.Connection.via(slot))
+    send(connection, {:receive_watchdog, old_watchdog_token})
 
     # Longer than wal_sender_timeout: outgoing durable feedback must keep the
     # same backend alive even though incoming keepalive delivery is paused.
@@ -123,6 +134,7 @@ defmodule Replicant.BackpressureTest do
     assert [[^backend, ^initial_flush]] = slot_status(ctrl, slot)
     assert connection_state(slot).flow.paused
     assert connection_state(slot).flow.sent_bytes == paused.flow.sent_bytes
+    refute_received {:receive_timeout, _, %{slot_name: ^slot}}
     assert_receive {:stalled, %{duration: duration, byte_size: queued}, %{slot_name: ^slot}}
     assert duration >= 5000
     assert queued > 0

@@ -1478,6 +1478,51 @@ defmodule Replicant.ConnectionTest do
       assert_receive {:cmd_halt, _meas, %{attempt: 1, max_retries: 0}}
     end
 
+    test "the receive watchdog exempts exactly its own disconnect" do
+      token = make_ref()
+      flow = %{
+        Replicant.FlowControl.new(10_000)
+        | health_timer: {make_ref(), token},
+          last_received: System.monotonic_time(:millisecond) - 10_000,
+          probing: true,
+          epoch: nil
+      }
+
+      st = state(step: :streaming, flow: flow, max_command_retries: 0)
+      assert {:noreply, marked} = Connection.handle_info({:receive_watchdog, token}, st)
+      assert_receive {:receive_watchdog_disconnect, disconnect_token}
+
+      assert {:disconnect, :receive_timeout} =
+               Connection.handle_info({:receive_watchdog_disconnect, disconnect_token}, marked)
+
+      assert {:noreply, recovering} = Connection.handle_disconnect(marked)
+      assert recovering.command_error.count == 0
+      assert recovering.flow.watchdog_recovery == :reconnecting
+      assert {:query, _sql, _state} = Connection.handle_connect(recovering)
+
+      assert {:noreply, failed} = Connection.handle_disconnect(recovering)
+      assert failed.command_error.count == 1
+      assert {:noreply, ^failed} = Connection.handle_connect(failed)
+      assert_receive {:cmd_halt, _, %{attempt: 1, max_retries: 0}}
+    end
+
+    test "CopyDone reconnects and cancels the receive timer" do
+      token = make_ref()
+      message = {:receive_watchdog, token}
+      timer = Process.send_after(self(), message, 60_000)
+      on_exit(fn -> Process.cancel_timer(timer) end)
+
+      flow = %{Replicant.FlowControl.new(60_000) | epoch: nil, health_timer: {timer, token}}
+      st = state(step: :streaming, flow: flow)
+
+      assert {:disconnect, :stream_ended} = Connection.handle_data(:done, st)
+      assert {:noreply, disconnected} = Connection.handle_disconnect(st)
+      assert disconnected.step == :disconnected
+      assert disconnected.flow.health_timer == nil
+      assert Process.read_timer(timer) == false
+      assert {:noreply, ^disconnected} = Connection.handle_info(message, disconnected)
+    end
+
     test "the INITIAL connect never halts even at max=0 (the faults > 0 guard)" do
       st = state(command_error_count: 0, max_command_retries: 0, step: :disconnected)
       assert {:query, _sql, _new} = Connection.handle_connect(st)
@@ -1787,6 +1832,17 @@ defmodule Replicant.ConnectionTest do
       assert {:query, _sql, new_state} = Connection.handle_result(identity_result, identity_state)
       assert Replicant.FlowControl.queued_bytes(new_state.flow) == 0
       refute new_state.flow.epoch == flow.epoch
+    end
+
+    test "the receive timeout allows the walsender to finish its quiet decoding interval" do
+      flow = Replicant.FlowControl.new(150_000)
+      st = state(step: :recovery_check, flow: flow)
+      result = [%Postgrex.Result{rows: [["f", "170010", "300000"]]}]
+
+      assert {:query, _sql, connected} = Connection.handle_result(result, st)
+      assert connected.flow.receive_timeout == 150_000
+      assert connected.flow.effective_receive_timeout == 225_000
+      assert connected.flow.sender_timeout_ms == 300_000
     end
 
     test "recovery_check emits [:connection, :connected] with the source kind" do

@@ -12,6 +12,10 @@ defmodule Replicant.FlowControl do
 
   @type t :: %__MODULE__{
           receive_timeout: pos_integer() | :infinity,
+          effective_receive_timeout: pos_integer() | :infinity,
+          sender_timeout_ms: non_neg_integer(),
+          watchdog_recovery: {:disconnect, reference()} | :reconnecting | nil,
+          slot_wait: {reference(), reference(), integer()} | nil,
           last_received: integer() | nil,
           health_timer: {reference(), reference()} | nil,
           probing: boolean(),
@@ -31,6 +35,10 @@ defmodule Replicant.FlowControl do
         }
 
   defstruct receive_timeout: :infinity,
+            effective_receive_timeout: :infinity,
+            sender_timeout_ms: 0,
+            watchdog_recovery: nil,
+            slot_wait: nil,
             last_received: nil,
             health_timer: nil,
             probing: false,
@@ -49,7 +57,12 @@ defmodule Replicant.FlowControl do
             timer: nil
 
   def new(timeout \\ :infinity),
-    do: %__MODULE__{epoch: make_ref(), queue: :atomics.new(1, []), receive_timeout: timeout}
+    do: %__MODULE__{
+      epoch: make_ref(),
+      queue: :atomics.new(1, []),
+      receive_timeout: timeout,
+      effective_receive_timeout: timeout
+    }
 
   def with_sender_timeout(flow, 0), do: %{flow | feedback_interval_ms: @max_feedback_interval_ms}
 
@@ -60,7 +73,7 @@ defmodule Replicant.FlowControl do
   end
 
   def push(%{epoch: nil} = flow, bytes) do
-    push(%{new() | feedback_interval_ms: flow.feedback_interval_ms}, bytes)
+    push(%{flow | epoch: make_ref(), queue: :atomics.new(1, [])}, bytes)
   end
 
   def push(flow, bytes) do

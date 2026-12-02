@@ -365,10 +365,13 @@ defmodule Replicant.QueryBuilder do
 
   `wal_status = 'lost'` = WAL removed; `conflicting = true` = standby recovery conflict; any
   non-null `invalidation_reason` = invalidated. All are unrecoverable → fail-closed halt.
+
+  On watchdog recovery, request `active_pid <> pg_backend_pid()` before the
+  invalidation columns so the connection can also check slot ownership.
   """
-  @spec slot_invalidation_status(String.t(), non_neg_integer()) ::
+  @spec slot_invalidation_status(String.t(), non_neg_integer(), boolean()) ::
           {:ok, String.t()} | {:error, :invalid_identifier}
-  def slot_invalidation_status(slot_name, version) do
+  def slot_invalidation_status(slot_name, version, check_holder \\ false) do
     with :ok <- Identifier.validate(slot_name) do
       cols =
         cond do
@@ -377,8 +380,10 @@ defmodule Replicant.QueryBuilder do
           true -> "wal_status"
         end
 
+      holder = if check_holder, do: "active_pid <> pg_backend_pid(), ", else: ""
+
       {:ok,
-       "SELECT #{cols} FROM pg_replication_slots " <>
+       "SELECT #{holder}#{cols} FROM pg_replication_slots " <>
          "WHERE slot_name = '#{slot_name}' LIMIT 1;"}
     end
   end
@@ -459,7 +464,8 @@ defmodule Replicant.QueryBuilder do
   Connect-time probe: `pg_is_in_recovery()` (standby detection, spec §8) plus the numeric
   server version and effective WAL sender timeout in milliseconds on the replication
   session. The version gates slot syntax and invalidation columns. The timeout
-  sets the cadence of feedback while intake is paused.
+  sets the cadence of feedback while intake is paused and the floor for the
+  receive watchdog. PostgreSQL exposes this setting in milliseconds in `pg_settings`.
   """
   @spec recovery_and_version() :: String.t()
   def recovery_and_version do
