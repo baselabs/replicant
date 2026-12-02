@@ -51,6 +51,7 @@
       "lib/replicant/decoder/pgoutput.ex",
       "lib/replicant/decoder/plugin.ex",
       "lib/replicant/error.ex",
+      "lib/replicant/flow_control.ex",
       "lib/replicant/identifier.ex",
       "lib/replicant/pipeline.ex",
       "lib/replicant/query_builder.ex",
