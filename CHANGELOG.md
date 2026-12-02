@@ -34,6 +34,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Retained payload exhaustion halts with `:buffer_limit_exceeded` and emits
   `[:replicant, :buffer, :exhausted]`. A pending batch can flush on
   `:max_buffer_bytes`.
+- **Breaking:** `Replicant.Spill.rm/1`, `Replicant.Spill.discard/1`, and
+  `Replicant.Spill.sweep_slot/2` can return `{:error, %Replicant.Error{}}`
+  alongside `:ok`. Handle cleanup failures before treating spill space as free.
+- **Breaking:** The SQL from `Replicant.QueryBuilder.recovery_and_version/0`
+  returns a third column, the session's effective `wal_sender_timeout` in
+  milliseconds. Update callers that match the previous two-column result.
+
+### Removed
+
+- **Breaking:** `[:replicant, :connection, :disconnected]` no longer carries
+  the `lag` measurement or `reason` metadata. Use the
+  [backpressure alert migration](documentation/how-to/upgrade.md#migrate-backpressure-alerts)
+  to update event handlers.
 
 ### Fixed
 

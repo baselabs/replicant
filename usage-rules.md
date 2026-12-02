@@ -73,7 +73,8 @@ updates = Enum.reduce(change.unchanged, change.record, &Map.put(&2, &1, nil))
   Alert on `[:replicant, :connection, :stalled]` when queued work stops progressing.
 - Keep processing credits separate from durable acknowledgments. Monitor
   `pg_replication_slots` and source disk usage, and set a WAL retention
-  budget using `max_slot_wal_keep_size`. See [telemetry](https://hexdocs.pm/baselabs_replicant/Replicant.Telemetry.html).
+  budget using `max_slot_wal_keep_size`.
+  See [telemetry](https://hexdocs.pm/replicant/Replicant.Telemetry.html).
 
 ## Monitor receive silence
 

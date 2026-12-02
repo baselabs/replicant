@@ -14,6 +14,9 @@ plugin. For a source or plugin cutover, preserve the checkpoint on the same sour
 - Replace `:sink_too_slow` alerts with `[:replicant, :connection, :stalled]`.
   The event reports outstanding assembler work with no completed frames for
   five seconds, whether intake is paused or still receiving.
+- Treat `[:replicant, :connection, :disconnected]` as a connection signal
+  with empty measurements and metadata. For stalled work, use the
+  `duration`, `change_count`, and `byte_size` from the `:stalled` event.
 - Size `max_inflight_lag` for queued payload and retained transaction data.
   Monitor PostgreSQL slot retention using `pg_replication_slots.restart_lsn`
   and source disk usage. Set `max_slot_wal_keep_size` to the source's retention

@@ -25,15 +25,13 @@ of the transaction. Two design questions follow:
 
 - **Spill is ephemeral non-fsync'd scratch.** Frames are written to a per-txn file under a `0700`
   spill directory with `0600` files, length-prefixed, write-once-read-once within a single
-  transaction's lifetime, deleted on commit/abort/reset/halt, and swept per-slot on every
-  reconnect. There is **no fsync** — spill is not a WAL; a crash re-streams the transaction from
-  the durable `confirmed_flush` LSN (the spill is discarded, never replayed).
+  transaction's lifetime, deleted on commit/abort/reset/halt, and swept per-slot
+  when the assembler starts. Replicant skips fsync and discards the scratch file after a
+  crash. The source re-streams the transaction from the durable `confirmed_flush` LSN.
   (`lib/replicant/spill.ex`, `lib/replicant/spill/reader.ex`.)
-- **Independent queue, resident, and disk budgets.** Socket intake pauses on actual
-  queued payload bytes at `max_inflight_lag` (or 512 frames); completed assembler
-  frames release credits. WAL-position distance is not used as a memory estimate.
-  The resident budget counts open transactions and pending batches. Retained
-  batches can flush, and streamed rows spill until the resident budget is met or
+- **Independent queue, resident, and disk budgets.** The assembler accounts for
+  queued frames separately from retained transaction and batch payload.
+  Retained batches can flush, and streamed rows spill until the resident budget is met or
   no rows can be reclaimed. Transactional messages remain charged in memory.
   Disk reservations stay charged against `max_spill_bytes` through a transfer
   into a pending batch and release when the file is deleted. Exceeding that

@@ -22,9 +22,9 @@ defmodule Replicant.Connection do
     * counts payload bytes and messages sent to, but not yet processed by, the
       assembler. WAL-position distance is not a queue-size estimate: unrelated
       WAL and segment switches can advance positions without publication data;
-    * pauses socket delivery at `max_inflight_lag` payload bytes (default 64 MiB)
-      or 512 queued messages and resumes below both half-watermarks. Cumulative,
-      connection-scoped processing credits cannot advance the durable checkpoint;
+    * pauses and resumes socket delivery at the intake watermarks described in
+      `Replicant.start_link/1`. Cumulative, connection-scoped processing credits
+      cannot advance the durable checkpoint;
     * advances the ack asynchronously on `{:sink_committed, L}` from the AssemblerServer;
     * on connect/reconnect detects an invalidated slot (`wal_status = 'lost'` or
       `conflicting` on PG16) and halts the pipeline fail-closed — never silently
