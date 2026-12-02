@@ -300,29 +300,21 @@ defmodule Replicant.CrashInjectionTest do
   # Bursts must remain bounded regardless of unrelated WAL or sink write volume.
   @tag :spike
   @tag timeout: 120_000
-  test "bounded in-flight window: the lag ceiling holds independent of burst size", %{
+  test "a small burst drains within the queued payload budget", %{
     ctrl: ctrl,
     slot: slot
   } do
-    # (A) A NORMAL 200-txn burst drains UNDER the configured ceiling (no halt). The
-    # peak in-flight lag occurs right after the burst lands (frames arrive at wire
-    # speed, the 25ms/txn sink has barely drained), so a dense ~5s sample catches it.
+    # Sample the queue while the slow sink drains the burst.
     start_pipeline(slot, sink: Replicant.Test.SlowLedgerSink, max_inflight_lag: @spike_bound)
     conn = connection_pid(slot)
     for i <- 1..200, do: insert(ctrl, i, "n#{i}")
 
     max_lag_200 =
       sample(125, 0, fn acc ->
-        max(acc, inflight_lag(conn))
+        max(acc, queued_bytes(conn))
       end)
 
-    IO.puts(
-      "\n[spike A] 200-txn burst peak in-flight lag = #{max_lag_200} B (ceiling #{@spike_bound} B)"
-    )
-
-    assert max_lag_200 <= @spike_bound,
-           "a normal 200-txn burst peaked at #{max_lag_200} B in-flight lag, over the " <>
-             "#{@spike_bound} B ceiling — it should DRAIN under the bound, not halt"
+    assert max_lag_200 <= @spike_bound
 
     # And it drains to completion (never halted): all 200 apply exactly once. The
     # SlowLedgerSink applies serially at ~25ms/txn, so draining 200 txns is INHERENTLY
@@ -442,7 +434,7 @@ defmodule Replicant.CrashInjectionTest do
 
   # Queued payload bytes from the running Connection's state (0 if unreadable,
   # e.g. mid-teardown after a halt).
-  defp inflight_lag(conn) do
+  defp queued_bytes(conn) do
     case safe_conn_state(conn) do
       %Replicant.Connection{flow: flow} -> Replicant.FlowControl.queued_bytes(flow)
       _ -> 0

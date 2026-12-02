@@ -7,7 +7,6 @@ defmodule Replicant.StallDetectionTest do
   import ExUnit.CaptureLog
   alias Replicant.Test.PG16
   @moduletag :integration
-  @moduletag :pg10
 
   defmodule Sink do
     @behaviour Replicant.Sink
@@ -61,10 +60,9 @@ defmodule Replicant.StallDetectionTest do
       {:ok, conn} = Postgrex.start_link(PG16.pg_opts())
 
       PG16.wait_until(fn ->
-        Postgrex.query!(conn, "SELECT active FROM pg_replication_slots WHERE slot_name=$1", [slot]).rows in [
-          [],
-          [[false]]
-        ]
+        Postgrex.query!(conn, "SELECT active FROM pg_replication_slots WHERE slot_name=$1", [
+          slot
+        ]).rows in [[], [[false]]]
       end)
 
       Postgrex.query!(
@@ -102,8 +100,7 @@ defmodule Replicant.StallDetectionTest do
         refute state(slot).flow.paused
         assert Replicant.FlowControl.queued_messages(state(slot).flow) > 0
 
-        assert_receive {:stalled, %{duration: duration, change_count: count},
-                        %{slot_name: ^slot}},
+        assert_receive {:stalled, %{duration: duration, change_count: count}, %{slot_name: ^slot}},
                        11_000
 
         assert duration >= 5000

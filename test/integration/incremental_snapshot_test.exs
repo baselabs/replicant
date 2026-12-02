@@ -596,22 +596,48 @@ defmodule Replicant.IncrementalSnapshotTest do
   # Backpressure composes with an incremental backfill without tearing it down.
   # ---------------------------------------------------------------------------
   @tag timeout: 120_000
-  test "a slow sink pauses during incremental backfill then converges without restart",
+  @tag timeout: 120_000
+  test "incremental backfill advances through sustained backpressure and then converges",
        %{ctrl: ctrl, slot: slot} do
     if PG16.enabled?() do
-      setup_int_table(ctrl, "inc_slow", "incslow_pub", 3_000)
+      setup_int_table(ctrl, "inc_slow", "incslow_pub", 12_000)
 
       paused = attach_pause(slot)
+      on_exit(fn -> detach(paused) end)
       IncrementalSnapshotSink.set_txn_delay(40)
+      start_incremental_slow(slot, "incslow_pub", 2_048, chunk_rows: 100, max_pending_chunks: 2)
 
-      # A small payload budget makes backpressure observable during snapshot delivery.
-      start_incremental_slow(slot, "incslow_pub", 8_192, chunk_rows: 200, max_pending_chunks: 2)
-      {writer, go} = start_writer(fn w, n -> write_orders(w, n, "inc_slow", 3_000) end)
+      {writer, go} =
+        start_writer(fn w, n ->
+          Postgrex.query!(w, "UPDATE inc_slow SET note = $1 WHERE id = 1", ["v#{n}"])
+          Process.sleep(25)
+        end)
 
-      assert_receive {:paused, %{byte_size: bytes, change_count: count}}, 30_000
-      assert bytes >= 8_192 or count == 512
+      try do
+        assert_receive {:paused, %{byte_size: bytes, change_count: count}}, 30_000
+        assert bytes >= 2_048 or count == 512
+        chunks_before = chunk_count()
+        assembler = Replicant.AssemblerServer.via(slot)
+
+        # Two pending chunks can have been opened before the pause. Completing
+        # four requires new windows while the producer and sink are both active.
+        PG16.wait_until(
+          fn ->
+            case :sys.get_state(assembler) do
+              %{flow_queue: queue} when is_reference(queue) ->
+                chunk_count() >= chunks_before + 4 and :atomics.get(queue, 1) > 0
+
+              _ ->
+                false
+            end
+          end,
+          1600
+        )
+      after
+        stop_writer(writer, go)
+      end
+
       detach(paused)
-      stop_writer(writer, go)
       IncrementalSnapshotSink.set_txn_delay(0)
       PG16.wait_until(fn -> backfill_complete?() end, 1600)
       wait_converged(ctrl, "inc_slow")

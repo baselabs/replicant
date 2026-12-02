@@ -46,22 +46,30 @@ defmodule Replicant.Assembler.Streaming do
   def maybe_spill(%Assembler{spill: nil} = asm), do: {:ok, asm}
   def maybe_spill(%Assembler{spill_fault: %Error{}} = asm), do: {:ok, asm}
 
-  def maybe_spill(%Assembler{max_inflight_lag: bound, stream_txns: streams} = asm) do
-    resident_total = Enum.reduce(streams, 0, fn {_xid, b}, acc -> acc + b.resident_bytes end)
+  def maybe_spill(%Assembler{stream_txns: streams} = asm) when map_size(streams) == 0,
+    do: {:ok, asm}
 
-    cond do
-      resident_total <= (bound || 0) ->
-        {:ok, asm}
+  def maybe_spill(%Assembler{spill: spill} = asm) do
+    budget = asm.max_inflight_lag || Replicant.Connection.default_max_inflight_lag()
+    ordinary = Assembler.ordinary_transaction_bytes(asm)
+    combined = budget + Keyword.fetch!(spill, :max_spill_bytes)
 
-      map_size(streams) == 0 ->
-        {:ok, asm}
+    # A committed batch can flush independently. Reclaim streamed rows when
+    # the open transactions alone would breach either resident ceiling.
+    spill_to_fit(asm, ordinary, budget, combined)
+  end
 
-      true ->
-        case spill_largest(asm) do
-          {:ok, ^asm} -> {:ok, asm}
-          {:ok, %{spill_fault: nil} = spilled} -> maybe_spill(spilled)
-          result -> result
-        end
+  defp spill_to_fit(asm, ordinary, budget, combined) do
+    streamed = Assembler.buffered_bytes(asm) - ordinary - asm.batch_bytes
+
+    if ordinary <= combined and (streamed > budget or ordinary + streamed > combined) do
+      case spill_largest(asm) do
+        {:ok, ^asm} -> {:ok, asm}
+        {:ok, spilled} -> spill_to_fit(spilled, ordinary, budget, combined)
+        result -> result
+      end
+    else
+      {:ok, asm}
     end
   end
 

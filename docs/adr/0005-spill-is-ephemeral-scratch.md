@@ -32,13 +32,18 @@ of the transaction. Two design questions follow:
 - **Independent queue, resident, and disk budgets.** Socket intake pauses on actual
   queued payload bytes at `max_inflight_lag` (or 512 frames); completed assembler
   frames release credits. WAL-position distance is not used as a memory estimate.
-  Streamed resident payload spills reclaimable row buffers above `max_inflight_lag`;
-  messages remain in memory and charged. Spill repeats until the budget is met or
-  no row payload can be reclaimed. `max_spill_bytes` separately limits spill files
-  (exceeding it halts `:spill_exhausted`). With spill configured, non-streamed
-  transactions retain a `max_inflight_lag + max_spill_bytes` **memory** allowance
-  for compatibility, since they cannot use the streamed spill path. None of these
-  budgets is an exact RSS limit: decoded-term overhead and socket buffers are extra.
+  The resident budget counts open transactions and pending batches. Retained
+  batches can flush, and streamed rows spill until the resident budget is met or
+  no rows can be reclaimed. Transactional messages remain charged in memory.
+  Disk reservations stay charged against `max_spill_bytes` through a transfer
+  into a pending batch and release when the file is deleted. Exceeding that
+  ceiling halts with `:spill_exhausted`.
+
+  With spill enabled, an ordinary, non-streamed transaction can use up to
+  `max_inflight_lag + max_spill_bytes` in memory. Combined resident payload must
+  fit that allowance, and streamed and batched payload still share the base
+  budget. Actual process memory also includes decoded-term overhead and socket
+  buffers.
 - **No in-lib encryption.** Key management is a separable subsystem with its own operational
   surface (KMS, rotation, envelope keys) that this library does not own. The operator places the
   spill `dir` on a secure/encrypted volume and cleans it on decommission; the default `dir` is a

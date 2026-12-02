@@ -13,7 +13,7 @@ from its durable checkpoint. A permanent halt requires an explicit restart.
 | Signal | Cause | Before restarting |
 |---|---|---|
 | `[:replicant, :sink, :failed]` | Sink callback fails. | Restore the destination and confirm the durable checkpoint. |
-| `:sink_too_slow` on `[:replicant, :connection, :disconnected]` | Received WAL outruns the durable checkpoint. | Improve sink throughput or adjust `max_inflight_lag` for available memory and retained WAL. |
+| `:buffer_limit_exceeded` | Retained transaction payload exceeds the budget. | Reduce transaction size, enable pgoutput streaming with spill, or raise `max_inflight_lag` within available memory. |
 | `[:replicant, :connection, :slot_invalidated]` | The slot is lost or the source refuses replication with the requested settings. | Check the structural reason. Recover missing source coverage or reconcile the slot with the sink before resuming. |
 | `[:replicant, :connection, :command_error_halt]` | A pre-frame replication command exhausts its connect-cycle budget. | Check available slots, active consumers and server compatibility. |
 | `:session_identity_rejected` | The sink vetoes the actual replication session. | Point at the intended source or verify continuity before changing the accepted identity. |
@@ -51,3 +51,11 @@ halt immediately. A zero budget disables retries. Each retry emits
 
 If `Replicant.start_link/1` returns an error before creating a pipeline, correct
 the option or callback reported by `Replicant.Config.validate/1` and try again.
+
+## Investigate stalled delivery
+
+Use `[:replicant, :connection, :stalled]` to find queued work that has made no
+progress for five seconds. Check the sink callback and its destination.
+During a pause the pipeline retains slot ownership and acknowledges its
+durable checkpoint. Monitor WAL retention separately, as described in
+[the upgrade guide](upgrade.md#migrate-backpressure-alerts).

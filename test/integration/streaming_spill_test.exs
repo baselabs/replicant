@@ -184,7 +184,10 @@ defmodule Replicant.StreamingSpillTest do
 
     Postgrex.query!(
       ctrl,
-      "INSERT INTO sp_orders SELECT id, repeat('test-payload-', 21846) FROM generate_series(1, 128) id",
+      """
+      INSERT INTO sp_orders
+      SELECT id, repeat('test-payload-', 21846) FROM generate_series(1, 128) id
+      """,
       [],
       timeout: 30_000
     )

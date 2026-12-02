@@ -222,15 +222,6 @@ defmodule Replicant.TelemetryTest do
       end)
     end
 
-    test "the lag measurement admits a NEGATIVE value (signed WAL-byte arithmetic)" do
-      # connection.ex emits `%{lag: received - max(cp, floor) - spilled}` — signed; a
-      # non-negative guard here would over-reject a legitimate current emission site.
-      assert :ok =
-               Telemetry.event([:replicant, :connection, :disconnected], %{lag: -3}, %{
-                 reason: :sink_too_slow
-               })
-    end
-
     test "current measurement shapes (duration, byte_size, change_count) pass" do
       assert :ok =
                Telemetry.event(

@@ -591,6 +591,75 @@ defmodule Replicant.MessagesTest do
     end
   end
 
+  for mode <- [:lib, :sink_owned] do
+    @tag batch_mode: mode
+    test "#{mode} failed batch flush leaves a standalone message unacknowledged after empty WAL",
+         %{ctrl: ctrl, slot: slot, batch_mode: mode} do
+      batch = [max_transactions: 100, max_delay_ms: 60_000]
+      Postgrex.query!(ctrl, "CREATE TABLE msg_unpublished (id int PRIMARY KEY)", [])
+
+      on_exit(fn ->
+        {:ok, cleanup} = Postgrex.start_link(PG16.pg_opts())
+        Postgrex.query!(cleanup, "DROP TABLE IF EXISTS msg_unpublished", [])
+        PG16.stop_conn(cleanup)
+      end)
+
+      {sink, options, table, column} =
+        case mode do
+          :lib ->
+            store = [connection: PG16.pg_opts(), table: @cp_table, batch: batch, max_retries: 0]
+            {LibMessageSink, [checkpoint_store: store], @cp_table, "commit_lsn"}
+
+          :sink_owned ->
+            {BatchMessageSink, [batch_delivery: batch], "msg_sink_cp", "lsn"}
+        end
+
+      start_pipeline(
+        slot,
+        sink,
+        [connection: PG16.pg_opts() ++ [parameters: [logical_decoding_work_mem: "64kB"]],
+         streaming: [], messages: true] ++ options
+      )
+
+      assembler = Replicant.AssemblerServer.via(slot)
+      insert(ctrl, 1)
+      PG16.wait_until(fn -> :sys.get_state(assembler).asm.batch_count == 1 end)
+      %{asm: %{pending_lsn: pending_lsn}} = :sys.get_state(assembler)
+
+      Postgrex.query!(
+        ctrl,
+        "ALTER TABLE #{table} ADD CONSTRAINT no_batch_checkpoint CHECK (#{column} < 0) NOT VALID",
+        []
+      )
+
+      Postgrex.query!(ctrl, "INSERT INTO msg_unpublished SELECT generate_series(1, 4000)", [])
+
+      [[position]] =
+        Postgrex.query!(
+          ctrl,
+          "SELECT pg_logical_emit_message(false, 'boundary', '')::text",
+          []
+        ).rows
+
+      {:ok, message_lsn} = Replicant.lsn_from_string(position)
+      PG16.wait_until(fn -> Registry.lookup(Replicant.Registry, {slot, :pipeline}) == [] end)
+
+      assert confirmed_flush(ctrl, slot) < pending_lsn
+      assert pending_lsn < message_lsn
+      assert non_txn_messages(ctrl) == []
+
+      case mode do
+        :lib ->
+          assert row_ids(ctrl) == MapSet.new([1])
+          assert store_lsn(ctrl, slot) in [nil, 0]
+
+        :sink_owned ->
+          assert row_ids(ctrl) == MapSet.new()
+          assert cp_lsn(ctrl) == nil
+      end
+    end
+  end
+
   describe "streamed message in a spilled txn (§8.3)" do
     test "a transactional message in a spilled streamed txn stays resident + rides %Transaction.messages",
          %{ctrl: ctrl, slot: slot} do
@@ -742,13 +811,16 @@ defmodule Replicant.MessagesTest do
 
     {:ok, _} =
       Replicant.start_link(
-        [
-          connection: PG16.pg_opts(),
-          slot_name: slot,
-          publication: "msg_pub",
-          sink: sink,
-          go_forward_only: true
-        ] ++ extra
+        Keyword.merge(
+          [
+            connection: PG16.pg_opts(),
+            slot_name: slot,
+            publication: "msg_pub",
+            sink: sink,
+            go_forward_only: true
+          ],
+          extra
+        )
       )
 
     receive do

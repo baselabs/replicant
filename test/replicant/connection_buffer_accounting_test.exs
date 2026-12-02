@@ -18,8 +18,9 @@ defmodule Replicant.ConnectionBufferAccountingTest do
       max_inflight_lag: byte_size(payload)
     }
 
-    assert {:pause, state} = Connection.handle_data(frame(payload), state)
+    assert {:pause, [ack], state} = Connection.handle_data(frame(payload), state)
     assert_receive {:"$gen_cast", {:message, _, _, _, {epoch, bytes, messages, _queue}}}
+    assert <<?r, 1_000::64, 1_000::64, 1_000::64, _::64, 0>> = ack
     assert state.flow.paused
     assert state.checkpoint_lsn == 1_000
 
@@ -28,7 +29,8 @@ defmodule Replicant.ConnectionBufferAccountingTest do
 
     assert unchanged == state
 
-    {_timer, token} = state.flow.timer
+    {timer, token} = state.flow.timer
+    Process.cancel_timer(timer)
 
     assert {:noreply, [ack], state} =
              Connection.handle_info({:flow_feedback, epoch, token}, state)
@@ -56,7 +58,7 @@ defmodule Replicant.ConnectionBufferAccountingTest do
         state
       end)
 
-    assert {:pause, state} = Connection.handle_data(frame(payload), state)
+    assert {:pause, [_ack], state} = Connection.handle_data(frame(payload), state)
     assert Replicant.FlowControl.queued_messages(state.flow) == 512
     assert {:noreply, state} = Connection.handle_disconnect(state)
     refute state.flow.paused

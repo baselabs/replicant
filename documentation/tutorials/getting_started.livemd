@@ -946,6 +946,13 @@ spill and append-log delivery. The [source decoder guide](../topics/about/decode
 covers multi-publication streams and pglogical. The [recovery guide](../how-to/recover.md)
 explains halt signals and the separate retry budgets.
 
+Intake pauses when queued payload reaches `max_inflight_lag` or the queue reaches
+512 messages. A paused pipeline keeps the slot and sends its durable checkpoint
+as feedback. Use `:paused` and `:resumed` to observe queue pressure, and `:stalled`
+to detect a sink that stops completing work. See
+[upgrade and monitoring](../how-to/upgrade.md#migrate-backpressure-alerts) for WAL
+retention settings.
+
 ## Verify delivery
 
 Run the final cell to check the mirror, checkpoint, projected rows and

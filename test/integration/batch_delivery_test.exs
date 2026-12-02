@@ -182,6 +182,121 @@ defmodule Replicant.BatchDeliveryTest do
     end
   end
 
+  test "repeated backend losses retire an unflushed spill-backed batch before replay",
+       %{ctrl: ctrl, slot: slot} do
+    spill_dir = Path.join(System.tmp_dir!(), slot)
+
+    on_exit(fn ->
+      Replicant.stop(slot)
+      File.rm_rf!(spill_dir)
+    end)
+
+    start_pipeline(slot, [max_transactions: 2, max_delay_ms: 60_000],
+      connection: PG16.pg_opts() ++ [parameters: [logical_decoding_work_mem: "64kB"]],
+      streaming: [spill: [dir: spill_dir, max_spill_bytes: 8_000_000]],
+      max_inflight_lag: 64 * 1024
+    )
+
+    assembler = GenServer.whereis(Replicant.AssemblerServer.via(slot))
+
+    # Isolate reconnect retirement from the derived span trigger: the real
+    # spilled transaction must stay pending until the second commit.
+    :sys.replace_state(assembler, fn %{asm: asm} = state ->
+      %{state | asm: %{asm | batch: Keyword.put(asm.batch, :max_span, 1_000_000_000)}}
+    end)
+
+    PG16.wait_until(fn -> is_integer(backend_pid(ctrl, slot)) end)
+
+    Postgrex.query!(
+      ctrl,
+      """
+      INSERT INTO bd_orders
+      SELECT id, repeat(md5(id::text), 64) FROM generate_series(1, 400) id
+      """,
+      []
+    )
+
+    PG16.wait_until(fn -> pending_spill?(assembler) end)
+    %{asm: %{pending_lsn: pending}} = :sys.get_state(assembler)
+
+    for _ <- 1..3 do
+      backend = backend_pid(ctrl, slot)
+      assert is_integer(backend)
+      assert Postgrex.query!(ctrl, "SELECT pg_terminate_backend($1)", [backend]).rows == [[true]]
+
+      PG16.wait_until(fn ->
+        replacement = backend_pid(ctrl, slot)
+        is_integer(replacement) and replacement != backend and pending_spill?(assembler)
+      end)
+
+      assert cp_lsn(ctrl) == nil
+      assert order_ids(ctrl) == MapSet.new()
+      assert confirmed_flush(ctrl, slot) < pending
+      assert [_file] = File.ls!(Path.join(spill_dir, slot))
+    end
+
+    insert(ctrl, 401)
+    PG16.wait_until(fn -> order_count(ctrl, 401) == 1 end)
+    assert order_ids(ctrl) == MapSet.new(1..401)
+    assert calls_count(ctrl) == 2
+    PG16.wait_until(fn -> confirmed_flush(ctrl, slot) >= cp_lsn(ctrl) end)
+    assert File.ls!(Path.join(spill_dir, slot)) == []
+  end
+
+  @tag :pglogical
+  test "the pglogical startup frame does not eagerly flush the first batch",
+       %{ctrl: ctrl, slot: slot} do
+    Postgrex.query!(
+      ctrl,
+      "SELECT pglogical.replication_set_add_table('default', 'public.bd_orders', false)",
+      []
+    )
+
+    start_pipeline(slot, [max_transactions: 2, max_delay_ms: 60_000],
+      decoder: :pglogical,
+      replication_sets: ["default"],
+      max_inflight_lag: 1_048_576
+    )
+
+    PG16.wait_until(fn -> is_integer(backend_pid(ctrl, slot)) end)
+    insert(ctrl, 1)
+
+    assembler = GenServer.whereis(Replicant.AssemblerServer.via(slot))
+    PG16.wait_until(fn -> :sys.get_state(assembler).asm.batch_count == 1 end)
+    %{asm: asm} = :sys.get_state(assembler)
+    assert asm.stream_floor > 0
+    assert asm.pending_lsn > Keyword.fetch!(asm.batch, :max_span)
+    assert cp_lsn(ctrl) == nil
+    assert confirmed_flush(ctrl, slot) < asm.pending_lsn
+
+    insert(ctrl, 2)
+    PG16.wait_until(fn -> order_count(ctrl, 2) == 1 end)
+    assert order_ids(ctrl) == MapSet.new([1, 2])
+    assert calls_count(ctrl) == 2
+    PG16.wait_until(fn -> confirmed_flush(ctrl, slot) >= cp_lsn(ctrl) end)
+  end
+
+  defp pending_spill?(assembler) do
+    case :sys.get_state(assembler) do
+      %{asm: %{batch_spill_paths: [path]}, batch_timer: timer} when is_reference(timer) ->
+        File.regular?(path)
+
+      _ ->
+        false
+    end
+  end
+
+  defp backend_pid(ctrl, slot) do
+    case Postgrex.query!(
+           ctrl,
+           "SELECT active_pid FROM pg_replication_slots WHERE slot_name = $1",
+           [slot]
+         ).rows do
+      [[pid]] -> pid
+      [] -> nil
+    end
+  end
+
   defp start_pipeline(slot, batch, opts \\ []) do
     ref = make_ref()
     test_pid = self()
@@ -193,20 +308,20 @@ defmodule Replicant.BatchDeliveryTest do
       nil
     )
 
-    {:ok, _} =
-      Replicant.start_link(
-        Keyword.merge(
-          [
-            connection: PG16.pg_opts(),
-            slot_name: slot,
-            publication: "bd_pub",
-            sink: LedgerBatchSink,
-            batch_delivery: batch,
-            go_forward_only: true
-          ],
-          opts
-        )
-      )
+    defaults = [
+      connection: PG16.pg_opts(),
+      slot_name: slot,
+      sink: LedgerBatchSink,
+      batch_delivery: batch,
+      go_forward_only: true
+    ]
+
+    defaults =
+      if Keyword.get(opts, :decoder) == :pglogical,
+        do: defaults,
+        else: Keyword.put(defaults, :publication, "bd_pub")
+
+    {:ok, _} = Replicant.start_link(Keyword.merge(defaults, opts))
 
     receive do
       {:slot_active, ^ref} -> :ok

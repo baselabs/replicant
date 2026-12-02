@@ -17,7 +17,7 @@ defmodule Replicant.Telemetry do
   | `[:replicant, :pipeline, :halted]` | A permanent halt begins before asynchronous teardown | None | `slot_name`, structural atom `reason`, optional atom `kind` |
   | `[:replicant, :connection, :connected]` | The replication session connects or reconnects. | None | `kind` (`:primary` or `:standby`) |
   | `[:replicant, :connection, :disconnected]` | The connection drops. | None | None |
-  | `[:replicant, :connection, :paused]` / `:resumed` | The queue crosses its intake watermarks. | `byte_size`, `change_count` | `slot_name` |
+  | `[:replicant, :connection, :paused]` / `:resumed` | The queue crosses its intake watermarks. | `byte_size`, `change_count`, `duration` (elapsed pause in milliseconds) | `slot_name` |
   | `[:replicant, :connection, :stalled]` | Queued work has made no progress for at least five seconds. A warning and event repeat every five seconds until progress resumes. | `byte_size`, `change_count`, `duration` (milliseconds without a completed frame) | `slot_name` |
   | `[:replicant, :buffer, :exhausted]` | Retained payload exceeds the available buffer budget. | `byte_size` | `slot_name`, `reason: :buffer_limit_exceeded` |
   | `[:replicant, :connection, :slot_active]` | Replication starts, or the incremental snapshot starts streaming. | None | None |
@@ -27,7 +27,7 @@ defmodule Replicant.Telemetry do
   | `[:replicant, :checkpoint, :advanced]` | The connection advances the acknowledgment. | None | `commit_lsn` (`kind: :idle` on the idle-advance path) |
   | `[:replicant, :checkpoint_store, :read]` | The pipeline reads its library-owned checkpoint. | None | `slot_name`, `commit_lsn` (nil on a fresh slot) |
   | `[:replicant, :checkpoint_store, :written]` | A library-owned checkpoint commits. | None | `slot_name`, `commit_lsn` |
-  | `[:replicant, :checkpoint_store, :batch_flushed]` | A batched checkpoint window flushes. | None | `slot_name`, `change_count`, `byte_size` (LSN span), `reason` |
+  | `[:replicant, :checkpoint_store, :batch_flushed]` | A batched checkpoint window flushes. | None | `slot_name`, `change_count`, `byte_size` (LSN span), `reason` (includes `:max_buffer_bytes`) |
   | `[:replicant, :checkpoint_store, :retrying]` | A transient store fault triggers a retry. | None | `slot_name`, `attempt`, `max_retries` |
   | `[:replicant, :checkpoint_store, :failed]` | A permanent or exhausted store fault halts delivery. | `duration` on individual checkpoint write failure | `slot_name`, `reason` |
   | `[:replicant, :transaction, :assembled]` | A committed transaction is ready for delivery. | None | `commit_lsn`, `change_count`, `byte_size`, `lag_ms` |
@@ -81,12 +81,8 @@ defmodule Replicant.Telemetry do
 
   # Measurements (the 2nd arg): key => value-shape contract.
   #   * :non_neg_integer — `duration` (ms), `byte_size`, `change_count`.
-  #   * :integer         — `lag` is SIGNED: `received - max(cp, floor)` is WAL-position
-  #     arithmetic, not a payload or memory budget. Preserve the signed contract
-  #     for diagnostic consumers.
   @measurement_shapes %{
     duration: :non_neg_integer,
-    lag: :integer,
     byte_size: :non_neg_integer,
     change_count: :non_neg_integer
   }
@@ -174,14 +170,12 @@ defmodule Replicant.Telemetry do
 
   defp shape_ok?(:lsn, value), do: is_nil(value) or (is_integer(value) and value >= 0)
   defp shape_ok?(:non_neg_integer, value), do: is_integer(value) and value >= 0
-  defp shape_ok?(:integer, value), do: is_integer(value)
   defp shape_ok?(:boolean, value), do: is_boolean(value)
   defp shape_ok?(:nullable_name, value), do: is_binary(value) or is_nil(value)
   defp shape_ok?(:atom, value), do: is_atom(value)
 
   defp describe(:lsn), do: "a non-negative integer or nil"
   defp describe(:non_neg_integer), do: "a non-negative integer"
-  defp describe(:integer), do: "an integer"
   defp describe(:boolean), do: "a boolean"
   defp describe(:nullable_name), do: "a string or nil"
   defp describe(:atom), do: "an atom"

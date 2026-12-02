@@ -15,7 +15,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Pace replication intake using queued payload bytes and message counts.
+- `max_inflight_lag` now budgets queued replication payload and separately
+  bounds retained transaction and batch payload. Intake pauses without releasing
+  the slot and resumes as the assembler drains. Credit [Oliver Severin
+  Mulelid-Tynes](https://github.com/olivermt) for
+  [PR #14](https://github.com/baselabs/replicant/pull/14).
+- Replace `:sink_too_slow` alerts with `[:replicant, :connection, :stalled]`.
+  Configure PostgreSQL's `max_slot_wal_keep_size` and monitor slot retention and
+  source disk usage. See the [upgrade guide](documentation/how-to/upgrade.md).
+- Retained payload exhaustion halts with `:buffer_limit_exceeded` and emits
+  `[:replicant, :buffer, :exhausted]`. A pending batch can flush on
+  `:max_buffer_bytes`.
 
 ### Fixed
 

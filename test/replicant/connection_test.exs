@@ -506,7 +506,7 @@ defmodule Replicant.ConnectionTest do
       assert {:noreply, st} = Connection.handle_data(positioned, st)
       assert st.stream_floor_lsn == lsn
       assert_received {:"$gen_cast", {:stream_floor, ^lsn}}
-      assert_received {:"$gen_cast", {:message, %Begin{}, _bytes, _from}}
+      assert_received {:"$gen_cast", {:message, %Begin{}, _bytes, _from, _credit}}
       refute_received {:"$gen_cast", {:stream_floor, 0}}
     end
 
@@ -1759,25 +1759,32 @@ defmodule Replicant.ConnectionTest do
       refute_received :checkpoint_read
     end
 
-    test "recovery starts a fresh processing-credit generation" do
+    test "recovery waits for retirement before starting a fresh credit generation" do
+      slot = "conn_retire"
+      {:ok, _} = Registry.register(Replicant.Registry, {slot, :assembler}, nil)
       flow = Replicant.FlowControl.push(Replicant.FlowControl.new(), 4242)
 
-      {:noreply, waiting} = Connection.handle_connect(state(flow: flow, step: :disconnected))
+      assert {:noreply, disconnected} =
+               Connection.handle_disconnect(state(slot_name: slot, flow: flow, step: :streaming))
+
+      connection = self()
+      assert_received {:"$gen_cast", {:retire_stream, ^connection, token, 0}}
+      assert token == disconnected.flow.reconnect_barrier
+      assert {:noreply, waiting} = Connection.handle_connect(disconnected)
       assert waiting.step == :draining_assembler
       assert Replicant.FlowControl.queued_bytes(waiting.flow) == 4242
 
       assert {:noreply, ^waiting} =
-               Connection.handle_info({:assembler_drained, make_ref()}, waiting)
+               Connection.handle_info({:stream_retired, make_ref()}, waiting)
 
-      {:query, _sql, identity_state} =
-        Connection.handle_info({:assembler_drained, waiting.flow.reconnect_barrier}, waiting)
+      assert {:query, _sql, identity_state} =
+               Connection.handle_info({:stream_retired, token}, waiting)
 
       identity_result = [
         %Postgrex.Result{rows: [["7436598280501831754", "7", "0/16B6C50", "source_db"]]}
       ]
 
-      {:query, _sql, new_state} = Connection.handle_result(identity_result, identity_state)
-
+      assert {:query, _sql, new_state} = Connection.handle_result(identity_result, identity_state)
       assert Replicant.FlowControl.queued_bytes(new_state.flow) == 0
       refute new_state.flow.epoch == flow.epoch
     end
@@ -1790,7 +1797,7 @@ defmodule Replicant.ConnectionTest do
         self()
       )
 
-      result = [%Postgrex.Result{rows: [[true, 170_010]]}]
+      result = [%Postgrex.Result{rows: [[true, 170_010, 60_000]]}]
 
       assert {:query, _sql, new_state} =
                Connection.handle_result(result, state(step: :recovery_check))
@@ -1812,7 +1819,7 @@ defmodule Replicant.ConnectionTest do
         self()
       )
 
-      result = [%Postgrex.Result{rows: [[false, 160_014]]}]
+      result = [%Postgrex.Result{rows: [[false, 160_014, 60_000]]}]
       st = state(step: :recovery_check, failover: true)
 
       # STAY IDLE: {:noreply, _} — NOT {:disconnect, _} (mirrors halt_store_permanent; a
@@ -1824,7 +1831,7 @@ defmodule Replicant.ConnectionTest do
     end
 
     test "failover on PG17 proceeds to the publication-existence check (before invalidation)" do
-      result = [%Postgrex.Result{rows: [[false, 170_010]]}]
+      result = [%Postgrex.Result{rows: [[false, 170_010, 60_000]]}]
       st = state(step: :recovery_check, failover: true)
       assert {:query, sql, new_state} = Connection.handle_result(result, st)
       assert sql =~ "pg_publication"
@@ -1832,7 +1839,7 @@ defmodule Replicant.ConnectionTest do
     end
 
     test "no failover on PG16 proceeds normally (unchanged)" do
-      result = [%Postgrex.Result{rows: [[false, 160_014]]}]
+      result = [%Postgrex.Result{rows: [[false, 160_014, 60_000]]}]
       st = state(step: :recovery_check, failover: false)
       assert {:query, _sql, new_state} = Connection.handle_result(result, st)
       assert new_state.step == :publication_check
@@ -1855,7 +1862,7 @@ defmodule Replicant.ConnectionTest do
           kind <- [:pgoutput, :pglogical] do
         st = state(step: :recovery_check)
         st = %{st | decoder: %{st.decoder | kind: kind, replication_sets: ["default"]}}
-        result = [%Postgrex.Result{rows: [["f", version]]}]
+        result = [%Postgrex.Result{rows: [["f", version, "60000"]]}]
         slot_name = st.slot_name
 
         assert {:noreply, _state} = Connection.handle_result(result, st)
@@ -1881,12 +1888,13 @@ defmodule Replicant.ConnectionTest do
     end
 
     test "recovery_check coerces text replication results and dispatches the publication check" do
-      result = [%Postgrex.Result{rows: [["f", "150000"]]}]
+      result = [%Postgrex.Result{rows: [["f", "150000", "3000"]]}]
 
       assert {:query, sql, new_state} =
                Connection.handle_result(result, state(step: :recovery_check))
 
       assert new_state.server_version_num == 150_000
+      assert new_state.flow.feedback_interval_ms == 750
       assert new_state.in_recovery == false
       # The chain now dispatches the A3 existence-gate query from :recovery_check (version-
       # independent — the version-gated 2-col/4-col slot query is now selected in
@@ -1897,12 +1905,13 @@ defmodule Replicant.ConnectionTest do
     end
 
     test "recovery_check coerces a PG17 standby text row (t / 170010) → publication check" do
-      result = [%Postgrex.Result{rows: [["t", "170010"]]}]
+      result = [%Postgrex.Result{rows: [["t", "170010", "0"]]}]
 
       assert {:query, sql, new_state} =
                Connection.handle_result(result, state(step: :recovery_check))
 
       assert new_state.server_version_num == 170_010
+      assert new_state.flow.feedback_interval_ms == 5000
       assert new_state.in_recovery == true
       assert sql =~ "pg_publication"
       assert new_state.step == :publication_check
@@ -1942,18 +1951,15 @@ defmodule Replicant.ConnectionTest do
       assert_receive {:"$gen_cast", {:stream_floor, 999}}
     end
 
-    test "start_streaming casts {:reset_batch} in sink-owned batch mode" do
-      {:ok, _} = Registry.register(Replicant.Registry, {"conn_bd_reset", :assembler}, nil)
-      # handle_result([%Postgrex.Result{}], %{step: :create_slot}) routes to start_streaming
-      # (connection.ex:226-229), which primes the assembler → {:reset_batch} for sink-owned batch.
-      # The :create_slot handle_result clause matches on the struct type alone (connection.ex:226).
-      assert {:stream, _sql, [], _state} =
-               Replicant.Connection.handle_result(
-                 [%Postgrex.Result{}],
-                 bd_state("conn_bd_reset", :create_slot)
-               )
+    test "disconnect retires a sink-owned batch even with zero outstanding credits" do
+      slot = "conn_bd_reset"
+      {:ok, _} = Registry.register(Replicant.Registry, {slot, :assembler}, nil)
 
-      assert_receive {:"$gen_cast", {:reset_batch}}
+      state = %{bd_state(slot, :streaming) | flow: Replicant.FlowControl.new()}
+      assert {:noreply, state} = Connection.handle_disconnect(state)
+
+      assert_received {:"$gen_cast", {:retire_stream, _, token, 0}}
+      assert token == state.flow.reconnect_barrier
     end
   end
 
@@ -1994,7 +2000,7 @@ defmodule Replicant.ConnectionTest do
       assert s2.in_stream == false
     end
 
-    test "start_streaming casts {:reset_streams} and resets in_stream in streaming mode" do
+    test "start_streaming resets in_stream while negotiating proto-v2" do
       {:ok, _} = Registry.register(Replicant.Registry, {"conn_st2", :assembler}, nil)
 
       assert {:stream, sql, [], state} =
@@ -2004,11 +2010,10 @@ defmodule Replicant.ConnectionTest do
                })
 
       assert sql =~ "proto_version '2'"
-      assert_receive {:"$gen_cast", {:reset_streams}}
       assert state.in_stream == false
     end
 
-    test "the snapshot handoff resets a STALE in_stream, casts {:reset_streams}, and negotiates proto-v2" do
+    test "the snapshot handoff resets stale in_stream and negotiates proto-v2" do
       {:ok, _} = Registry.register(Replicant.Registry, {"conn_st3", :assembler}, nil)
       # State at the snapshot-handoff point after a mid-stream reconnect during the snapshot:
       # in_stream is STALE true. The second (re)connect entry point must reset it symmetrically.
@@ -2018,7 +2023,6 @@ defmodule Replicant.ConnectionTest do
                Replicant.Connection.handle_info({:snapshot_done, 0x16E3778}, st)
 
       assert sql =~ "proto_version '2'"
-      assert_receive {:"$gen_cast", {:reset_streams}}
       assert state.in_stream == false
     end
   end

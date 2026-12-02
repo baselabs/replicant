@@ -38,9 +38,9 @@ defmodule Replicant.Connection do
   ## Backpressure and retained transactions
 
   This implementation requires Postgrex's pause/resume callback extension. Pausing keeps
-  the connection and slot ownership alive. A five-second timer sends durable
-  feedback because incoming keepalives are also paused; configure the server's
-  `wal_sender_timeout` comfortably above that interval.
+  the connection and slot ownership alive. Because incoming keepalives are paused,
+  Replicant sends feedback at the durable checkpoint using a cadence derived from
+  the replication session's `wal_sender_timeout`.
 
   The assembler separately budgets retained transaction/batch payloads, spilling
   streamed transactions or flushing committed batches. An oversized transaction
@@ -106,7 +106,7 @@ defmodule Replicant.Connection do
           received_lsn: Replicant.lsn(),
           stream_floor_lsn: Replicant.lsn() | nil,
           max_inflight_lag: pos_integer(),
-          flow: FlowControl.t(),
+          flow: struct(),
           checkpoint_store: keyword() | nil,
           batch_delivery: keyword() | nil,
           failover: boolean(),
@@ -266,21 +266,10 @@ defmodule Replicant.Connection do
     end
   end
 
-  defp await_assembler(state) do
-    if FlowControl.queued_messages(state.flow) == 0 do
-      handle_connect_proceed(state)
-    else
-      token = make_ref()
+  defp await_assembler(%{flow: %{reconnect_barrier: nil}} = state),
+    do: handle_connect_proceed(state)
 
-      GenServer.cast(
-        AssemblerServer.via(state.slot_name),
-        {:drain_before_reconnect, self(), token}
-      )
-
-      flow = %{state.flow | reconnect_barrier: token}
-      {:noreply, %{state | step: :draining_assembler, flow: flow}}
-    end
-  end
+  defp await_assembler(state), do: {:noreply, %{state | step: :draining_assembler}}
 
   defp handle_connect_proceed(state),
     do: {:query, QueryBuilder.identify_system(), %{state | step: :identity_check}}
@@ -384,11 +373,10 @@ defmodule Replicant.Connection do
   def handle_disconnect(state) do
     Telemetry.event([:replicant, :connection, :disconnected], %{}, %{})
 
-    # Retire the batch timer and both spill owners before reconnect reads
-    # the checkpoint. A flush already in progress may finish first.
-    if state.step == :streaming and (streaming?(state) or batches?(state)) do
-      GenServer.call(AssemblerServer.via(state.slot_name), :reset_replication, :infinity)
-    end
+    # The cast is ordered behind this connection's outstanding WAL. The
+    # assembler retires all old buffers and timers before replying, even when
+    # the last processing credit has arrived but a batch is still pending.
+    state = retire_stream(state)
 
     # A6 watchdog increment: an ESTABLISHED-then-dropped connection is a command-fault candidate.
     # EXEMPT only the disconnect the store-retry timer itself paced, identified by the one-shot
@@ -426,6 +414,21 @@ defmodule Replicant.Connection do
      }}
   end
 
+  defp retire_stream(%{step: :streaming, flow: %{epoch: epoch}} = state)
+       when is_reference(epoch) do
+    state = retire_reader(state)
+    token = make_ref()
+
+    GenServer.cast(
+      AssemblerServer.via(state.slot_name),
+      {:retire_stream, self(), token, next_frontier_epoch(state)}
+    )
+
+    %{state | flow: %{state.flow | reconnect_barrier: token}}
+  end
+
+  defp retire_stream(state), do: state
+
   @impl true
   def handle_result([%Postgrex.Result{} = result], %{step: :identity_check} = state) do
     with {:ok, identity} <- Replicant.SessionIdentity.from_result(result),
@@ -450,7 +453,7 @@ defmodule Replicant.Connection do
   end
 
   def handle_result(
-        [%Postgrex.Result{rows: [[in_recovery, version]]}],
+        [%Postgrex.Result{rows: [[in_recovery, version, sender_timeout]]}],
         %{step: :recovery_check} = state
       ) do
     # Replication simple-query results arrive as TEXT (bool → "t"/"f", int → "160014"), so
@@ -464,7 +467,12 @@ defmodule Replicant.Connection do
       kind: recovery_kind(in_recovery)
     })
 
-    state = %{state | server_version_num: version, in_recovery: in_recovery}
+    state = %{
+      state
+      | server_version_num: version,
+        in_recovery: in_recovery,
+        flow: FlowControl.with_sender_timeout(state.flow, repl_int(sender_timeout))
+    }
 
     cond do
       not Replicant.supported_server_version?(version) ->
@@ -921,14 +929,19 @@ defmodule Replicant.Connection do
 
   @impl true
   def handle_info(
-        {:assembler_drained, token},
-        %{step: :draining_assembler, flow: %{reconnect_barrier: token}} = state
-      ) do
-    cancel_feedback(state.flow)
-    handle_connect_proceed(%{state | flow: %{state.flow | reconnect_barrier: nil, timer: nil}})
+        {:stream_retired, token},
+        %{flow: %{reconnect_barrier: token}} = state
+      )
+      when is_reference(token) do
+    state = %{state | flow: %{state.flow | reconnect_barrier: nil}}
+
+    case state.step do
+      :draining_assembler -> handle_connect_proceed(state)
+      _ -> {:noreply, state}
+    end
   end
 
-  def handle_info({:assembler_drained, _token}, state), do: {:noreply, state}
+  def handle_info({:stream_retired, _token}, state), do: {:noreply, state}
 
   def handle_info({:assembler_processed, epoch, bytes, messages}, state) do
     flow = state.flow |> FlowControl.processed(epoch, bytes, messages) |> manage_stall_timer()
@@ -973,8 +986,8 @@ defmodule Replicant.Connection do
         })
 
         Logger.warning(
-          "Replicant assembler stalled for slot #{state.slot_name}: no completed frames for #{duration}ms " <>
-            "(queued_messages=#{measurements.change_count}, queued_bytes=#{measurements.byte_size})"
+          "Replicant assembler stalled on #{state.slot_name} for #{duration}ms " <>
+            "(messages=#{measurements.change_count}, bytes=#{measurements.byte_size})"
         )
       end
     end
@@ -1443,7 +1456,8 @@ defmodule Replicant.Connection do
           flow = %{state.flow | paused: true, paused_at: System.monotonic_time(:millisecond)}
           state = %{state | flow: flow}
           flow_event(:paused, state)
-          {:pause, %{state | flow: schedule_feedback(flow)}}
+          {:pause, [encode_status_update(state.checkpoint_lsn)],
+           %{state | flow: schedule_feedback(flow)}}
         else
           {:noreply, state}
         end
@@ -1495,7 +1509,8 @@ defmodule Replicant.Connection do
 
   defp schedule_feedback(flow) do
     token = make_ref()
-    timer = Process.send_after(self(), {:flow_feedback, flow.epoch, token}, 5_000)
+    message = {:flow_feedback, flow.epoch, token}
+    timer = Process.send_after(self(), message, flow.feedback_interval_ms)
     %{flow | timer: {timer, token}}
   end
 
@@ -1583,18 +1598,21 @@ defmodule Replicant.Connection do
   def track_txn(state, _msg), do: state
 
   defp start_streaming(state) do
-    # SINGLE WRITER of frontier_epoch: an incremental (re)connect opens a fresh window epoch
-    # (fe + 1) HERE and nowhere else, so the {:reset_snapshot_window, epoch} prime_assembler
-    # casts and every subsequent {:snapshot_frontier, epoch, _} keepalive/XLogData cast all read
-    # this one stored value and therefore always agree (85672f1 stale-epoch class). A
-    # resumed-PLAIN stream (progress :complete / :none+present) flows through here too, so it
-    # also adopts the fresh epoch and its stale-window reset matches. Non-incremental pipelines
-    # are unaffected (fe stays 0, prime_assembler casts nothing, no frontier casts fire).
-    state = %{state | frontier: %{state.frontier | epoch: next_frontier_epoch(state)}}
+    state = advance_frontier_epoch(state)
     prime_assembler(state, state.checkpoint_lsn)
+
+    if incremental?(state) do
+      GenServer.cast(
+        AssemblerServer.via(state.slot_name),
+        {:reset_snapshot_window, frontier_epoch(state)}
+      )
+    end
 
     stream_now(state)
   end
+
+  defp advance_frontier_epoch(state),
+    do: %{state | frontier: %{state.frontier | epoch: next_frontier_epoch(state)}}
 
   defp stream_now(state) do
     {:ok, sql} = start_replication_sql(state, state.checkpoint_lsn)
@@ -1626,38 +1644,21 @@ defmodule Replicant.Connection do
     if incremental?(state), do: frontier_epoch(state) + 1, else: frontier_epoch(state)
   end
 
-  # Incremental backfill start (spec §8): re-seat the window at a fresh epoch + seed the floor on
-  # the assembler, spawn_link the chunk reader (Snapshotter §17 precedent — dies with this
-  # Connection), then stream. The window reset + floor cast BEFORE the reader spawns so the reader
-  # never opens a chunk window against a stale epoch. `sp` nil = fresh run (the reader discovers
-  # tables + builds the token); non-nil = resume from the durable token.
-  #
-  # frontier_epoch stays SINGLE-WRITER: this reset uses `frontier_epoch(state) + 1`, and
-  # start_streaming (called with the same pre-bump state) independently computes the identical
-  # fe + 1 and is the sole writer of the returned struct's frontier_epoch — so the two reset casts
-  # carry the same epoch, matching every later frontier cast.
+  # Prepare the window before launching its reader, whose first call comes
+  # from a different process and could otherwise overtake a reset cast.
   defp start_streaming_with_backfill(state, sp) do
-    # Both callers set backfill_floor to a concrete LSN immediately before dispatching here
-    # (fresh: the NOEXPORT consistent_point; resume: sp.floor_lsn), so it is never nil at this
-    # point — the assembler floor and the reader floor read it directly.
-    floor = state.backfill_floor
+    state = state |> retire_reader() |> advance_frontier_epoch()
+    prime_assembler(state, state.checkpoint_lsn)
 
-    # EXACTLY-ONE-READER: retire any reader from a prior life BEFORE re-seating the window and
-    # spawning the fresh one. On a reconnect the persistent Connection still holds the old
-    # `reader_pid` (it survived because the link never fired), so retire_reader unlink+kills it
-    # here; the window-reset that follows discards any old-epoch chunk it delivered mid-flight,
-    # and the fresh reader resumes from durable progress. Ordering: retire → reset → spawn.
-    state = retire_reader(state)
-    server = AssemblerServer.via(state.slot_name)
-    GenServer.cast(server, {:flow_queue, state.flow.queue})
-    GenServer.cast(server, {:reset_snapshot_window, frontier_epoch(state) + 1})
-    GenServer.cast(server, {:snapshot_floor, floor})
+    :ok =
+      GenServer.call(
+        AssemblerServer.via(state.slot_name),
+        {:prepare_snapshot_window, frontier_epoch(state), state.backfill_floor},
+        :infinity
+      )
 
     reader_pid = Incremental.start(incremental_args(state, sp))
-
-    # Thread the fresh reader pid into the state start_streaming returns (it preserves reader_pid),
-    # so the NEXT reconnect can retire THIS reader in turn.
-    start_streaming(%{state | reader_pid: reader_pid})
+    stream_now(%{state | reader_pid: reader_pid})
   end
 
   @doc false
@@ -1678,42 +1679,12 @@ defmodule Replicant.Connection do
     }
   end
 
-  # On every (re)connect prepare the assembler for the resumed stream: lib mode SEEDS the
-  # in-memory watermark from the connect-time store read; sink-owned batch mode DISCARDS any open
-  # batch (reset) so a transient reconnect re-buffers a fresh batch (spec §9; the span base
-  # lib_checkpoint is left to the assembler). Per-transaction sink-owned mode: no-op.
+  # The old stream is already retired. Install the current queue and seed a
+  # library-owned checkpoint from the same store read used to resume the slot.
   defp prime_assembler(state, seed_lsn) do
     GenServer.cast(AssemblerServer.via(state.slot_name), {:flow_queue, state.flow.queue})
 
-    # Streaming is orthogonal to the checkpoint mode: on every (re)connect discard any
-    # partially-buffered streamed transactions (spec §9) so a mid-stream reconnect never
-    # replays a half-received in-progress txn. Runs before the mode-specific seed/reset.
-    if streaming?(state), do: reset_assembler_streams(state)
-
-    # Incremental: re-seat the snapshot window at THIS connect's epoch (start_streaming already
-    # bumped frontier_epoch to the single-writer value). For a resumed-PLAIN stream (progress
-    # :complete / :none+present, no reader) this clears any stale window a previous life left; for
-    # a backfill it is an idempotent second reset at the same epoch as start_streaming_with_backfill.
-    if incremental?(state),
-      do:
-        GenServer.cast(
-          AssemblerServer.via(state.slot_name),
-          {:reset_snapshot_window, frontier_epoch(state)}
-        )
-
-    cond do
-      lib_mode?(state) -> seed_assembler(state, seed_lsn)
-      sink_owned_batch?(state) -> reset_assembler_batch(state)
-      true -> :ok
-    end
-  end
-
-  defp reset_assembler_streams(state) do
-    GenServer.cast(AssemblerServer.via(state.slot_name), {:reset_streams})
-  end
-
-  defp reset_assembler_batch(state) do
-    GenServer.cast(AssemblerServer.via(state.slot_name), {:reset_batch})
+    if lib_mode?(state), do: seed_assembler(state, seed_lsn)
   end
 
   # Seed the lib-mode watermark from the SAME store read the connect used, before any

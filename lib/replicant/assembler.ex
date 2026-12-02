@@ -206,27 +206,34 @@ defmodule Replicant.Assembler do
     buf = __MODULE__.Streaming.account_bytes(buf, xid, bytes)
     asm = %{asm | stream_txns: Map.put(streams, xid, buf)}
 
-    case __MODULE__.Streaming.maybe_spill(asm) do
-      {:ok, asm} -> asm
-      {:halt, err, asm} -> %{asm | spill_fault: err}
-    end
+    spill_retained_streams(asm)
   end
 
   def observe_bytes(%__MODULE__{txn: nil} = asm, _bytes), do: asm
 
   def observe_bytes(%__MODULE__{txn: buffer} = asm, bytes)
       when is_integer(bytes) and bytes >= 0 do
-    %{asm | txn: %{buffer | byte_size: buffer.byte_size + bytes}}
+    spill_retained_streams(%{asm | txn: %{buffer | byte_size: buffer.byte_size + bytes}})
+  end
+
+  defp spill_retained_streams(asm) do
+    case __MODULE__.Streaming.maybe_spill(asm) do
+      {:ok, asm} -> asm
+      {:halt, err, asm} -> %{asm | spill_fault: err}
+    end
   end
 
   @doc false
+  def ordinary_transaction_bytes(%__MODULE__{txn: nil}), do: 0
+  def ordinary_transaction_bytes(%__MODULE__{txn: txn}), do: txn.byte_size
+
+  @doc false
   def buffered_bytes(asm) do
-    transaction_bytes = if asm.txn, do: asm.txn.byte_size, else: 0
 
     streamed_bytes =
       Enum.reduce(asm.stream_txns, 0, fn {_xid, buf}, n -> n + buf.resident_bytes end)
 
-    transaction_bytes + streamed_bytes + asm.batch_bytes
+    ordinary_transaction_bytes(asm) + streamed_bytes + asm.batch_bytes
   end
 
   @doc """
@@ -234,8 +241,7 @@ defmodule Replicant.Assembler do
     * `{:ok, t()}` — accumulated, no boundary crossed.
     * `{:transaction, Transaction.t(), lsn(), t()}` — Commit, sink committed.
     * `{:skipped, lsn(), t()}` — Commit but `commit_lsn <= checkpoint` (watermark skip).
-    * `{:skipped_empty, lsn(), t()}` — Commit of an EMPTY transaction (zero changes,
-      zero messages — the pre-PG15 wire behavior, PG15+ skips them server-side).
+    * `{:skipped_empty, lsn(), t()}` — Commit with no delivered changes or messages.
       No sink call; the AssemblerServer acks `lsn` for a state mirror but NOT for
       an `:append_log` sink (its slot stays at the durable frontier, Rule 3).
     * `{:buffered, t()}` — lib+batch: applied to the sink, checkpoint pending (no ack yet).
@@ -1117,7 +1123,9 @@ defmodule Replicant.Assembler do
 
   @doc false
   @spec reset_replication(t()) :: t()
-  def reset_replication(asm), do: asm |> reset() |> reset_streams() |> reset_batch()
+  def reset_replication(asm) do
+    %{asm | stream_floor: nil} |> reset() |> reset_streams() |> reset_batch()
+  end
 
   @doc """
   Record the per-stream floor (the Connection's first-frame `wal_end` — where PG actually began

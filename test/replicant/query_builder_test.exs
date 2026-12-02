@@ -301,11 +301,11 @@ defmodule Replicant.QueryBuilderTest do
   end
 
   describe "recovery_and_version/0" do
-    test "reads recovery status and the numeric server version in one round trip" do
+    test "reads recovery status, server version, and sender timeout in one round trip" do
       sql = QueryBuilder.recovery_and_version()
       assert sql =~ "pg_is_in_recovery()"
-      assert sql =~ "current_setting('server_version_num')"
-      assert sql =~ "::int"
+      assert sql =~ "current_setting('server_version_num')::int"
+      assert sql =~ "SELECT setting::int FROM pg_settings WHERE name = 'wal_sender_timeout'"
     end
   end
 

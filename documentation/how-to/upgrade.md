@@ -4,11 +4,24 @@ SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
 SPDX-License-Identifier: MIT
 -->
 
-# Upgrade a PostgreSQL source or decoder
+# Upgrade a replication pipeline
 
-Use this guide if a pipeline uses an unsupported PostgreSQL major or a
-wal2json slot. The steps preserve the sink's checkpoint across a verified
-cutover on the same source.
+Use this guide when upgrading Replicant, its PostgreSQL source, or the output
+plugin. For a source or plugin cutover, preserve the checkpoint on the same source.
+
+## Migrate backpressure alerts
+
+- Replace `:sink_too_slow` alerts with `[:replicant, :connection, :stalled]`.
+  The event reports outstanding assembler work with no completed frames for
+  five seconds, whether intake is paused or still receiving.
+- Size `max_inflight_lag` for queued payload and retained transaction data.
+  Monitor PostgreSQL slot retention using `pg_replication_slots.restart_lsn`
+  and source disk usage. Set `max_slot_wal_keep_size` to the source's retention
+  budget. Exceeding that limit can invalidate a lagging slot at a checkpoint.
+- Use [the recovery guide](recover.md) for a slot invalidation or retained
+  payload exhaustion.
+
+## Change the PostgreSQL source version or output plugin
 
 1. Check [compatibility](../topics/about/compatibility.md) before upgrading the
    server or starting the pipeline against it.

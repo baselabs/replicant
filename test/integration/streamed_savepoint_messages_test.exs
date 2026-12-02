@@ -6,7 +6,6 @@ defmodule Replicant.StreamedSavepointMessagesTest do
   use ExUnit.Case, async: false
   alias Replicant.Test.PG16
   @moduletag :integration
-  @moduletag :pg14
 
   defmodule Sink do
     @behaviour Replicant.Sink
@@ -14,7 +13,12 @@ defmodule Replicant.StreamedSavepointMessagesTest do
 
     def handle_transaction(txn) do
       ids = Enum.map(txn.changes, & &1.record["id"])
-      Agent.update(__MODULE__, &%{&1 | lsn: txn.commit_lsn, ids: ids})
+      message_count = length(txn.messages)
+
+      Agent.update(
+        __MODULE__,
+        &%{&1 | lsn: txn.commit_lsn, ids: ids, message_count: message_count}
+      )
       {:ok, txn.commit_lsn}
     end
 
@@ -26,7 +30,8 @@ defmodule Replicant.StreamedSavepointMessagesTest do
     test "live pgoutput savepoint message attribution, spill=#{spill?}", %{spill: spill?} do
       start_supervised!(%{
         id: Sink,
-        start: {Agent, :start_link, [fn -> %{lsn: nil, ids: []} end, [name: Sink]]}
+        start:
+          {Agent, :start_link, [fn -> %{lsn: nil, ids: [], message_count: 0} end, [name: Sink]]}
       })
 
       ctrl = start_supervised!({Postgrex, PG16.pg_opts()})
@@ -35,7 +40,6 @@ defmodule Replicant.StreamedSavepointMessagesTest do
       spill_dir = Path.join(System.tmp_dir!(), slot)
       Postgrex.query!(ctrl, "CREATE TABLE #{slot} (id int PRIMARY KEY, payload text)", [])
       Postgrex.query!(ctrl, "CREATE PUBLICATION #{slot} FOR TABLE #{slot}", [])
-      [[version]] = Postgrex.query!(ctrl, "SHOW server_version_num", []).rows
 
       on_exit(fn ->
         Replicant.stop(slot)
@@ -49,7 +53,8 @@ defmodule Replicant.StreamedSavepointMessagesTest do
 
         Postgrex.query!(
           conn,
-          "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name=$1",
+          "SELECT pg_drop_replication_slot(slot_name) " <>
+            "FROM pg_replication_slots WHERE slot_name = $1",
           [slot]
         )
 
@@ -74,8 +79,9 @@ defmodule Replicant.StreamedSavepointMessagesTest do
         )
 
       PG16.wait_until(fn ->
-        Postgrex.query!(ctrl, "SELECT active FROM pg_replication_slots WHERE slot_name=$1", [slot]).rows ==
-          [[true]]
+        Postgrex.query!(ctrl, "SELECT active FROM pg_replication_slots WHERE slot_name = $1", [
+          slot
+        ]).rows == [[true]]
       end)
 
       {:ok, :ok} =
@@ -94,31 +100,46 @@ defmodule Replicant.StreamedSavepointMessagesTest do
 
             Postgrex.query!(
               conn,
-              "INSERT INTO #{slot} SELECT g, repeat(md5(g::text), 64) FROM generate_series(2, 1001) g",
+              """
+              INSERT INTO #{slot}
+              SELECT g, repeat(md5(g::text), 64) FROM generate_series(2, 1001) g
+              """,
               []
             )
 
             flush_wal(flush)
-            PG16.wait_until(fn -> match?(%{messages: [_ | _]}, buffer(slot, top)) end, 200)
+            PG16.wait_until(
+              fn ->
+                case buffer(slot, top) do
+                  %{message_bytes: bytes} = buf ->
+                    Map.get(bytes, top, 0) > 0 and child_xids(buf, top) != [] and
+                      (not spill? or buf.spill != nil)
+
+                  _ ->
+                    false
+                end
+              end,
+              200
+            )
             before = buffer(slot, top)
             message_xids = Enum.map(before.messages, & &1.xid) |> Enum.uniq()
 
-            subxids =
-              (Enum.map(before.changes, &elem(&1, 0)) ++ Map.keys(before.spilled_by_subxid))
-              |> Enum.uniq()
-              |> Enum.reject(&(&1 == top))
-
             assert message_xids == [top]
-            assert [sub] = subxids
-            if spill?, do: assert(before.spill != nil)
+            assert [sub] = child_xids(before, top)
+            assert before.resident_bytes >= Map.fetch!(before.message_bytes, top)
+
             Postgrex.query!(conn, "ROLLBACK TO SAVEPOINT discarded", [])
             flush_wal(flush)
             PG16.wait_until(fn -> MapSet.member?(buffer(slot, top).aborted, sub) end, 200)
             after_abort = buffer(slot, top)
 
-            IO.puts(
-              "SAVEPOINT-WIRE pg=#{version} spill=#{spill?} top_xid=#{top} row_subxid=#{sub} message_xids=#{inspect(message_xids)} messages_after_abort=#{length(after_abort.messages)} resident_before=#{before.resident_bytes} resident_after=#{after_abort.resident_bytes}"
-            )
+            assert length(after_abort.messages) == 1
+            assert after_abort.message_bytes == before.message_bytes
+            refute Map.has_key?(after_abort.change_bytes, sub)
+
+            assert after_abort.resident_bytes ==
+                     Enum.sum(Map.values(after_abort.change_bytes)) +
+                       Enum.sum(Map.values(after_abort.message_bytes))
 
             Postgrex.query!(conn, "INSERT INTO #{slot} VALUES (1002, 'parent_after')", [])
             :ok
@@ -128,7 +149,28 @@ defmodule Replicant.StreamedSavepointMessagesTest do
 
       PG16.wait_until(fn -> Agent.get(Sink, & &1.ids) == [1, 1002] end)
       assert Postgrex.query!(ctrl, "SELECT id FROM #{slot} ORDER BY id", []).rows == [[1], [1002]]
+      assert %{lsn: delivered, message_count: 1} = Agent.get(Sink, & &1)
+
+      PG16.wait_until(fn ->
+        [[flush_lsn]] =
+          Postgrex.query!(
+            ctrl,
+            "SELECT confirmed_flush_lsn::text FROM pg_replication_slots WHERE slot_name = $1",
+            [slot]
+          ).rows
+
+        {:ok, position} = Replicant.lsn_from_string(flush_lsn)
+        position >= delivered
+      end)
+
+      if spill?, do: assert(File.ls!(Path.join(spill_dir, slot)) == [])
     end
+  end
+
+  defp child_xids(buffer, top) do
+    (Enum.map(buffer.changes, &elem(&1, 0)) ++ Map.keys(buffer.spilled_by_subxid))
+    |> Enum.uniq()
+    |> Enum.reject(&(&1 == top))
   end
 
   defp buffer(slot, top),

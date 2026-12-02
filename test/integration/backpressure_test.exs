@@ -8,7 +8,6 @@ defmodule Replicant.BackpressureTest do
   alias Replicant.Test.PG16
 
   @moduletag :integration
-  @moduletag :pg10
 
   defmodule SlowSink do
     @behaviour Replicant.Sink
@@ -37,7 +36,7 @@ defmodule Replicant.BackpressureTest do
   end
 
   @tag timeout: 90_000
-  test "a blocked sink pauses input, keeps its slot alive, then drains every transaction in order" do
+  test "a blocked sink keeps its backend during a pause and drains in order" do
     owner = self()
 
     start_supervised!(%{
@@ -91,7 +90,7 @@ defmodule Replicant.BackpressureTest do
     {:ok, _pipeline} =
       Replicant.start_link(
         connection:
-          PG16.pg_opts() ++ [parameters: [wal_sender_timeout: "8000", application_name: slot]],
+          PG16.pg_opts() ++ [parameters: [wal_sender_timeout: "3000", application_name: slot]],
         slot_name: slot,
         publication: publication,
         sink: SlowSink,
@@ -115,10 +114,11 @@ defmodule Replicant.BackpressureTest do
     assert Replicant.FlowControl.queued_bytes(paused.flow) < 2500
     assert Replicant.FlowControl.queued_messages(paused.flow) <= 512
     assert SlowSink.checkpoint() == {:ok, nil}
+    assert paused.flow.feedback_interval_ms == 750
 
     # Longer than wal_sender_timeout: outgoing durable feedback must keep the
     # same backend alive even though incoming keepalive delivery is paused.
-    Process.sleep(10_000)
+    Process.sleep(6_000)
     assert [[^backend, ^initial_flush]] = slot_status(ctrl, slot)
     assert connection_state(slot).flow.paused
     assert connection_state(slot).flow.sent_bytes == paused.flow.sent_bytes
@@ -170,6 +170,13 @@ defmodule Replicant.BackpressureTest do
     Postgrex.query!(ctrl, "INSERT INTO #{table} VALUES (101, 'after switch')", [])
     PG16.wait_until(fn -> Agent.get(SlowSink, &(length(&1.transactions) == 101)) end)
     assert [[^new_backend, _flush]] = slot_status(ctrl, slot)
+    assert {:ok, durable} = SlowSink.checkpoint()
+
+    PG16.wait_until(fn ->
+      [[^new_backend, flush]] = slot_status(ctrl, slot)
+      {:ok, lsn} = Replicant.lsn_from_string(flush)
+      lsn >= durable
+    end)
   end
 
   defp connection_state(slot) do

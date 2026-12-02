@@ -457,13 +457,17 @@ defmodule Replicant.QueryBuilder do
 
   @doc """
   Connect-time probe: `pg_is_in_recovery()` (standby detection, spec §8) plus the numeric
-  server version (`server_version_num`, e.g. `170010`) in one round trip on the replication
-  connection. The version gates the PG17+ invalidation columns (spec §5) and the `FAILOVER`
-  slot grammar (spec §6). No identifier to validate — a constant query.
+  server version and effective WAL sender timeout in milliseconds on the replication
+  session. The version gates slot syntax and invalidation columns. The timeout
+  sets the cadence of feedback while intake is paused.
   """
   @spec recovery_and_version() :: String.t()
-  def recovery_and_version,
-    do: "SELECT pg_is_in_recovery(), current_setting('server_version_num')::int;"
+  def recovery_and_version do
+    """
+    SELECT pg_is_in_recovery(), current_setting('server_version_num')::int,
+           (SELECT setting::int FROM pg_settings WHERE name = 'wal_sender_timeout');
+    """
+  end
 
   @doc """
   Query returning, per publication table, its ordered PRIMARY KEY columns — BOTH the

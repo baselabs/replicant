@@ -105,10 +105,22 @@ defmodule Replicant do
   | `:checkpoint_store` | Off | Enables library-owned checkpoints. Supply `:connection`. Optional settings are `:table` (`replicant_checkpoints`), `:progress_table` (`replicant_snapshot_progress`), `:max_retries` (5), `:retry_backoff_ms` (1000) and `:batch`. |
   | `:batch_delivery` | Off | Sink-owned atomic batches. The keyword list defaults to `max_transactions: 100` and `max_delay_ms: 1000`. |
   | `:streaming` | Off | pgoutput in-progress streaming. The keyword list defaults to `max_concurrent_txns: 64`. An optional `:spill` list accepts `:dir` (the `replicant_spill` subdirectory of the system temporary directory) and `:max_spill_bytes` (16 times `:max_inflight_lag`). |
-  | `:max_inflight_lag` | 64 MiB | Caps in-flight WAL beyond the durable checkpoint. |
+  | `:max_inflight_lag` | 64 MiB | Budgets queued payload bytes and separately bounds retained transaction and batch payload. |
   | `:max_command_retries` | 5 | Caps repeated failures of pre-stream replication commands. |
   | `:messages` | `false` | Delivers pgoutput logical-decoding messages. Requires `c:Replicant.Sink.handle_message/2`. |
   | `:failover` | `false` | Requests a pgoutput failover slot on a compatible source. |
+
+  Intake pauses at the byte budget or 512 queued messages and resumes at or
+  below half of both thresholds. During a pause the source receives feedback
+  at the durable checkpoint on a cadence derived from its session timeout.
+  These budgets measure payload, separate from PostgreSQL's WAL retention.
+
+  A batch can flush on count, delay, LSN span, a standalone message, or
+  retained payload pressure (`:max_buffer_bytes`). Streamed rows can spill to
+  disk. If payload cannot be reclaimed within the retained budget, the
+  pipeline halts with `:buffer_limit_exceeded`. With spill enabled, an ordinary
+  transaction can use up to `max_inflight_lag + max_spill_bytes` in memory,
+  subject to the combined limit across retained payload.
 
   Returns `{:ok, pipeline_pid}` or `{:error, reason}`. See
   `Replicant.Config.validate/1` and `Replicant.Config.guard/1` for start-time

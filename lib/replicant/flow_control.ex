@@ -3,17 +3,19 @@
 # SPDX-License-Identifier: MIT
 
 defmodule Replicant.FlowControl do
-  @moduledoc "Connection-local flow control state."
+  @moduledoc false
 
   # Cumulative, connection-generation-scoped credits cover the assembler mailbox.
   # They are independent of WAL positions and of durable checkpoint acknowledgements.
   @max_messages 512
+  @max_feedback_interval_ms 5_000
 
   @type t :: %__MODULE__{
           epoch: reference() | nil,
           reconnect_barrier: reference() | nil,
           queue: :atomics.atomics_ref() | nil,
           paused_at: integer() | nil,
+          feedback_interval_ms: pos_integer(),
           stall_since: integer() | nil,
           stall_timer: {reference(), reference()} | nil,
           sent_bytes: non_neg_integer(),
@@ -28,6 +30,7 @@ defmodule Replicant.FlowControl do
             reconnect_barrier: nil,
             queue: nil,
             paused_at: nil,
+            feedback_interval_ms: @max_feedback_interval_ms,
             stall_since: nil,
             stall_timer: nil,
             sent_bytes: 0,
@@ -39,7 +42,17 @@ defmodule Replicant.FlowControl do
 
   def new, do: %__MODULE__{epoch: make_ref(), queue: :atomics.new(1, [])}
 
-  def push(%{epoch: nil}, bytes), do: push(new(), bytes)
+  def with_sender_timeout(flow, 0), do: %{flow | feedback_interval_ms: @max_feedback_interval_ms}
+
+  def with_sender_timeout(flow, timeout_ms) when is_integer(timeout_ms) and timeout_ms > 0 do
+    # The server can already be halfway to its timeout when intake pauses.
+    interval = timeout_ms |> div(4) |> max(1) |> min(@max_feedback_interval_ms)
+    %{flow | feedback_interval_ms: interval}
+  end
+
+  def push(%{epoch: nil} = flow, bytes) do
+    push(%{new() | feedback_interval_ms: flow.feedback_interval_ms}, bytes)
+  end
 
   def push(flow, bytes) do
     :atomics.add(flow.queue, 1, 1)

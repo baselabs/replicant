@@ -66,3 +66,11 @@ updates = Enum.reduce(change.unchanged, change.record, &Map.put(&2, &1, nil))
 - Treat a halt as an operator decision. Diagnose it with the
   [recovery guide](documentation/how-to/recover.md) and restart only once the
   checkpoint and source agree.
+
+## Monitor intake and retained WAL
+
+- Use `[:replicant, :connection, :paused]` and `:resumed` for queue pressure.
+  Alert on `[:replicant, :connection, :stalled]` when queued work stops progressing.
+- Keep processing credits separate from durable acknowledgments. Monitor
+  `pg_replication_slots` and source disk usage, and set a WAL retention
+  budget using `max_slot_wal_keep_size`. See [telemetry](https://hexdocs.pm/baselabs_replicant/Replicant.Telemetry.html).

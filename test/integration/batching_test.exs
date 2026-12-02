@@ -99,8 +99,7 @@ defmodule Replicant.BatchingTest do
       start_pipeline(slot, max_transactions: 3, max_delay_ms: 60_000)
 
       Enum.each(1..9, &insert(ctrl, &1))
-      # Three full batches ({1,2,3},{4,5,6},{7,8,9}) flush; the pipeline stays alive (never
-      # :sink_too_slow — the LSN-span cap keeps batching's lag contribution below the ceiling).
+      # Three full batches flush and the pipeline stays alive.
       PG16.wait_until(fn -> MapSet.subset?(MapSet.new(1..9), ledger_ids(ctrl)) end)
       PG16.wait_until(fn -> store_lsn(ctrl, slot) not in [nil, 0] end)
       assert Registry.lookup(Replicant.Registry, {slot, :pipeline}) != []

@@ -49,11 +49,17 @@ defmodule Replicant.Assembler.Batch do
     # boundary, and per-txn lib+batch delivery IS the flush). A lazy/spilled (non-list) `changes` is
     # single-pass and unenumerable → the `:spilled` marker (server taints every open table instead —
     # the only case still needing re-read, and rare enough it converges, never a per-write livelock).
+    retained_changes = changes_for_tracking(changes)
+
+    retained_bytes =
+      if is_list(retained_changes), do: :erlang.external_size(retained_changes), else: 0
+
     asm = %{
       Assembler.reset(asm)
       | batch_count: count,
         pending_lsn: lsn,
-        last_buffered_changes: changes_for_tracking(changes)
+        last_buffered_changes: retained_changes,
+        batch_bytes: retained_bytes
     }
 
     maybe_trip_batch(count, lsn, asm)
@@ -82,10 +88,15 @@ defmodule Replicant.Assembler.Batch do
       | batch_count: count,
         pending_lsn: lsn,
         batch_txns: [txn | asm.batch_txns],
-        batch_bytes: asm.batch_bytes + :erlang.external_size(txn)
+        batch_bytes: asm.batch_bytes + retained_transaction_bytes(txn)
     }
 
     maybe_trip_batch(count, lsn, Assembler.retain_committed_spill(asm, spill))
+  end
+
+  defp retained_transaction_bytes(%Transaction{changes: changes, messages: messages}) do
+    rows = if is_list(changes), do: changes, else: changes.tail
+    :erlang.external_size(rows) + :erlang.external_size(messages)
   end
 
   # Shared flush-trigger predicate (spec §6) for BOTH batch modes: trip on the count cap OR the

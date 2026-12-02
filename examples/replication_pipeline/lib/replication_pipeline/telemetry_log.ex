@@ -15,16 +15,13 @@ defmodule ReplicationPipeline.TelemetryLog do
   cannot fire under THIS example's configuration (no lib checkpoint store, no
   snapshot, no spill): they are listed anyway for the copy-paste path.
 
-  THE ONE TWO-FACED EVENT: `[:replicant, :connection, :disconnected]` is a
-  plain lifecycle event on an ordinary drop, but it is ALSO the only signal of
-  the sink-lag halt — which arrives with `reason: :sink_too_slow` and a signed
-  `lag` measurement (bytes) and fails the pipeline closed. `handle/4` routes
-  that reason to the halt (error) path; every other disconnect stays lifecycle.
+  Queue transitions and stalls report progress alongside the halt signals.
   """
 
   require Logger
 
   @halt_signals [
+    [:replicant, :buffer, :exhausted],
     [:replicant, :connection, :command_error_halt],
     [:replicant, :connection, :slot_invalidated],
     [:replicant, :connection, :session_identity_rejected],
@@ -35,25 +32,26 @@ defmodule ReplicationPipeline.TelemetryLog do
     [:replicant, :snapshot, :failed]
   ]
 
-  # The lag halt rides the DISCONNECT event (no dedicated event name); the halt
-  # itself is distinguished by its reason atom. See Replicant.Telemetry for the full table.
-  @lag_halt_reason :sink_too_slow
+  @stall_signal [:replicant, :connection, :stalled]
 
   @lifecycle [
     [:replicant, :connection, :connected],
     [:replicant, :connection, :disconnected],
+    [:replicant, :connection, :paused],
+    [:replicant, :connection, :resumed],
     [:replicant, :checkpoint, :advanced]
   ]
 
   @doc "Attaches the logger handlers (idempotent by handler id)."
   @spec attach() :: :ok
   def attach do
-    :telemetry.attach_many(__MODULE__, @halt_signals ++ @lifecycle, &__MODULE__.handle/4, nil)
+    events = [@stall_signal | @halt_signals ++ @lifecycle]
+    :telemetry.attach_many(__MODULE__, events, &__MODULE__.handle/4, nil)
     :ok
   end
 
-  def handle(event, _measurements, %{reason: @lag_halt_reason} = metadata, _config) do
-    Logger.error("replicant halt-signal #{inspect(event)} #{inspect(metadata)}")
+  def handle(@stall_signal = event, measurements, metadata, _config) do
+    Logger.warning("replicant #{inspect(event)} #{inspect(measurements)} #{inspect(metadata)}")
   end
 
   def handle(event, _measurements, metadata, _config) do

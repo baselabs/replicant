@@ -79,6 +79,10 @@ defmodule Replicant.AssemblerServer do
   def finish_snapshot_table(server, qualified, epoch),
     do: GenServer.call(server, {:finish_snapshot_table, qualified, epoch}, :infinity)
 
+  # Give queued WAL priority, then admit one reader window at a processing
+  # boundary if steady traffic keeps the queue from emptying.
+  @snapshot_drain_wait_ms 100
+
   @impl true
   def init(opts) do
     slot_name = Keyword.fetch!(opts, :slot_name)
@@ -239,8 +243,15 @@ defmodule Replicant.AssemblerServer do
   @impl true
   def handle_cast({:flow_queue, queue}, state), do: {:noreply, %{state | flow_queue: queue}}
 
-  def handle_cast({:drain_before_reconnect, from, token}, state) do
-    unless state.halted, do: send(from, {:assembler_drained, token})
+  def handle_cast({:retire_stream, _from, _token, _epoch}, %{halted: true} = state),
+    do: {:noreply, state}
+
+  def handle_cast({:retire_stream, from, token, epoch}, state) do
+    state = state |> cancel_batch_timer() |> reset_snapshot_window(epoch)
+    state = %{state | flow_queue: nil, conn_pid: nil}
+    {:noreply, state} = finish_reset(state, Assembler.reset_replication(state.asm))
+
+    unless state.halted, do: send(from, {:stream_retired, token})
     {:noreply, state}
   end
 
@@ -327,30 +338,17 @@ defmodule Replicant.AssemblerServer do
   # Reconnect re-seed (spec §4): discard pending + tracking, adopt the new epoch, and RELEASE any
   # deferred reader call with {:error, :window_reset} so the reader restarts its loop from durable
   # progress (never left hanging across a reconnect — OTP async-lifetime hygiene).
-  def handle_cast({:reset_snapshot_window, epoch}, %{window: %{} = w} = state) do
-    release_deferred(state, {:error, :window_reset})
-
-    {:noreply,
-     %{
-       state
-       | window: Replicant.SnapshotWindow.reset(w, epoch),
-         deferred_deliver: nil,
-         deferred_open: nil,
-         deferred_drain: nil
-     }}
-  end
-
-  def handle_cast({:reset_snapshot_window, _epoch}, state), do: {:noreply, state}
+  def handle_cast({:reset_snapshot_window, epoch}, state),
+    do: {:noreply, reset_snapshot_window(state, epoch)}
 
   # The backfill floor (slot-creation consistent_point) — rides ctx.snapshot_lsn on every chunk.
   def handle_cast({:snapshot_floor, lsn}, state) when is_integer(lsn),
     do: {:noreply, %{state | floor_lsn: lsn}}
 
   @impl true
-  def handle_call(:reset_replication, _from, state) do
-    state = cancel_batch_timer(state)
-    {:noreply, new_state} = finish_reset(state, Assembler.reset_replication(state.asm))
-    {:reply, :ok, new_state}
+  def handle_call({:prepare_snapshot_window, epoch, floor}, _from, state) do
+    state = reset_snapshot_window(state, epoch)
+    {:reply, :ok, %{state | floor_lsn: floor}}
   end
 
   # Post-halt: the teardown (spawned Supervisor.halt) is in flight and will terminate this
@@ -400,8 +398,9 @@ defmodule Replicant.AssemblerServer do
         {:reply, {:error, :table_discarded},
          %{state | window: Replicant.SnapshotWindow.clear_discarded(w, qualified)}}
 
-      paced?(state) ->
-        {:noreply, %{state | deferred_open: {from, qualified}}}
+      queued?(state) ->
+        deadline = System.monotonic_time(:millisecond) + @snapshot_drain_wait_ms
+        {:noreply, %{state | deferred_open: {from, qualified, deadline}}}
 
       true ->
         {:reply, {:ok, w.epoch},
@@ -479,7 +478,7 @@ defmodule Replicant.AssemblerServer do
     cond do
       asm.spill_fault != nil -> {:halt, asm.spill_fault, asm}
       within_buffer_limit?(asm, limit) -> result
-      asm.batch_txns != [] -> {:flush_buffer, asm}
+      Assembler.batch_pending?(asm) and asm.batch_bytes > 0 -> {:flush_buffer, asm}
       true -> {:halt, %Replicant.Error{reason: :buffer_limit_exceeded}, asm}
     end
   end
@@ -521,8 +520,8 @@ defmodule Replicant.AssemblerServer do
   end
 
   defp dispatch({:skipped_empty, lsn, asm}, from, state) do
-    # EMPTY transaction (zero changes, zero messages — the pre-PG15 wire behavior;
-    # PG15+ skips them server-side). No sink call. The frontier still advances
+    # No sink call for a commit with no delivered changes or messages.
+    # The snapshot frontier still advances
     # (receipt-ordered, no drop-set rows to track — same as the watermark skip),
     # but the ACK is gated on sink kind: an :append_log sink must NOT ack past its
     # durable delivered frontier (its reconnect origin detects out-of-band advances
@@ -577,11 +576,15 @@ defmodule Replicant.AssemblerServer do
     # Batch still open, no ack yet; arm the flush timer if this txn just opened the batch.
     # Track the just-buffered txn's PKs at RECEIPT (convergence-safe) so a colliding snapshot
     # chunk row is dropped — a no-op when incremental is off.
-    state = track_window(%{state | asm: asm}, buffered_changes(asm), buffered_lsn(asm))
+    state = track_batch(state, asm)
 
-    case check_buffer({:ok, asm}, asm) do
-      {:ok, _} -> {:noreply, ensure_batch_timer(state)}
-      result -> dispatch(result, state.conn_pid, state)
+    if state.halted do
+      {:noreply, state}
+    else
+      case check_buffer({:ok, asm}, asm) do
+        {:ok, _} -> {:noreply, ensure_batch_timer(state)}
+        result -> dispatch(result, state.conn_pid, state)
+      end
     end
   end
 
@@ -591,15 +594,16 @@ defmodule Replicant.AssemblerServer do
     # RECEIPT here, exactly as dispatch({:buffered}) does, BEFORE do_flush → Assembler.flush_batch
     # RESETS the batch. Sink-owned batch_delivery: buffered_changes(asm) is the tripping txn's changes
     # (batch_txns head). lib+batch: its retained `last_buffered_changes` (a `%Change{}` list → drop-
-    # filter, or `:spilled` → taint). Either way buffered_lsn is its commit_lsn. A no-op when
+    # filter, or `:spilled` → taint). A filtered commit advances the frontier only. A no-op when
     # incremental is off. The timer-driven flush needs NO tracking here — every txn in that batch
     # already tracked at its own {:buffered} (do_flush left unchanged).
-    state = track_window(%{state | asm: asm}, buffered_changes(asm), buffered_lsn(asm))
-    do_flush(state, reason)
+    state |> track_batch(asm) |> do_flush(reason)
   end
 
   defp dispatch({:halt, reason, halted_asm}, _from, state) do
     state = cancel_batch_timer(state)
+    release_deferred(state, {:error, :window_reset})
+
     if match?(%Error{reason: :buffer_limit_exceeded}, reason) do
       Telemetry.event(
         [:replicant, :buffer, :exhausted],
@@ -610,7 +614,15 @@ defmodule Replicant.AssemblerServer do
 
     asm = Assembler.reset_replication(halted_asm)
     Replicant.Supervisor.halt(state.slot_name, reason)
-    {:noreply, %{state | asm: asm, halted: true}}
+    {:noreply,
+     %{
+       state
+       | asm: asm,
+         halted: true,
+         deferred_deliver: nil,
+         deferred_open: nil,
+         deferred_drain: nil
+     }}
   end
 
   @impl true
@@ -638,6 +650,8 @@ defmodule Replicant.AssemblerServer do
   # batch) is a no-op. `conn_pid` is the Connection captured from the last {:message, ...} cast —
   # a flush is reachable ONLY after a `{:buffered}` dispatch opened the batch (from that same cast),
   # so `conn_pid` is always a live pid here, never nil.
+  defp do_flush(%{halted: true} = state, _reason), do: {:noreply, state}
+
   defp do_flush(state, reason) do
     state = cancel_batch_timer(state)
 
@@ -648,8 +662,7 @@ defmodule Replicant.AssemblerServer do
         {:noreply, if(state.halted, do: state, else: release_capacity(state))}
 
       {:error, error, asm} ->
-        Replicant.Supervisor.halt(state.slot_name, error)
-        {:noreply, %{state | asm: asm, halted: true}}
+        dispatch({:halt, error, asm}, state.conn_pid, state)
 
       :empty ->
         {:noreply, state}
@@ -725,10 +738,15 @@ defmodule Replicant.AssemblerServer do
   defp buffered_changes(%Assembler{batch_txns: [txn | _]}), do: txn.changes
   defp buffered_changes(%Assembler{} = asm), do: Assembler.last_buffered_changes(asm)
 
-  defp buffered_lsn(%Assembler{pending_lsn: lsn}), do: lsn
+  defp track_batch(state, asm) do
+    changes = if asm.batch_count > state.asm.batch_count, do: buffered_changes(asm), else: []
+    track_window(%{state | asm: asm}, changes, asm.pending_lsn)
+  end
 
   # Apply every closed pending chunk in order. Runs on the serial applier; the closure-check → apply
   # pair is atomic here (no interleaving point — spec §4). Always returns {:noreply, state}.
+  defp apply_ready_chunks(%{halted: true} = state), do: {:noreply, state}
+
   defp apply_ready_chunks(%{window: %{} = w} = state) do
     case Replicant.SnapshotWindow.pop_ready(w) do
       :none ->
@@ -805,9 +823,6 @@ defmodule Replicant.AssemblerServer do
         # telemetry event is the observable halt channel — reason is a bare allowlisted atom, NEVER
         # the sink's return. Release any deferred reader call so it cannot hang across teardown.
         Telemetry.event([:replicant, :snapshot, :failed], %{}, %{reason: :snapshot_failed})
-        release_deferred(state, {:error, :window_reset})
-
-        state = %{state | deferred_deliver: nil, deferred_open: nil, deferred_drain: nil}
         dispatch({:halt, {:snapshot, :snapshot_failed}, state.asm}, state.conn_pid, state)
     end
   end
@@ -880,8 +895,8 @@ defmodule Replicant.AssemblerServer do
     end
   end
 
-  defp release_capacity(%{deferred_open: {from, qualified}} = state) do
-    if paced?(state) do
+  defp release_capacity(%{deferred_open: {from, qualified, deadline}} = state) do
+    if queued?(state) and System.monotonic_time(:millisecond) < deadline do
       state
     else
       # Reply {:ok, epoch} — the SAME window-generation contract as the synchronous open reply, so a
@@ -901,12 +916,24 @@ defmodule Replicant.AssemblerServer do
   # Reply to whichever deferred reader call is outstanding (the serial reader holds at most one) so it
   # is never left hanging across a reconnect-reset or a halt.
   defp release_deferred(%{deferred_deliver: {from, _}}, reply), do: GenServer.reply(from, reply)
-  defp release_deferred(%{deferred_open: {from, _}}, reply), do: GenServer.reply(from, reply)
+  defp release_deferred(%{deferred_open: {from, _, _}}, reply), do: GenServer.reply(from, reply)
   defp release_deferred(%{deferred_drain: {from, _, _}}, reply), do: GenServer.reply(from, reply)
   defp release_deferred(_state, _reply), do: :ok
 
-  # Give queued WAL priority. Retained open transactions cannot drain until the
-  # producer commits, so they must not indefinitely starve independent backfill.
-  defp paced?(%{flow_queue: nil}), do: false
-  defp paced?(%{flow_queue: queue}), do: :atomics.get(queue, 1) > 0
+  defp queued?(%{flow_queue: nil}), do: false
+  defp queued?(%{flow_queue: queue}), do: :atomics.get(queue, 1) > 0
+
+  defp reset_snapshot_window(%{window: nil} = state, _epoch), do: state
+
+  defp reset_snapshot_window(%{window: window} = state, epoch) do
+    release_deferred(state, {:error, :window_reset})
+
+    %{
+      state
+      | window: Replicant.SnapshotWindow.reset(window, epoch),
+        deferred_deliver: nil,
+        deferred_open: nil,
+        deferred_drain: nil
+    }
+  end
 end
