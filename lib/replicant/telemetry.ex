@@ -17,6 +17,9 @@ defmodule Replicant.Telemetry do
   | `[:replicant, :pipeline, :halted]` | A permanent halt begins before asynchronous teardown | None | `slot_name`, structural atom `reason`, optional atom `kind` |
   | `[:replicant, :connection, :connected]` | The replication session connects or reconnects. | None | `kind` (`:primary` or `:standby`) |
   | `[:replicant, :connection, :disconnected]` | The connection drops. | None | None |
+  | `[:replicant, :connection, :health]` | The receive watchdog requests a reply from an unpaused stream. | `duration` (milliseconds since the last frame) | `slot_name` |
+  | `[:replicant, :connection, :receive_timeout]` | A watchdog probe receives no reply within the receive deadline. | `duration` (milliseconds since the last frame) | `slot_name`, `reason: :receive_timeout` |
+  | `[:replicant, :connection, :slot_release_wait]` | A watchdog reconnect finds the slot still held by another backend. Repeats once per second while held. | `duration` (milliseconds waiting) | `slot_name` |
   | `[:replicant, :connection, :paused]` / `:resumed` | The queue crosses its intake watermarks. | `byte_size`, `change_count`, `duration` (elapsed pause in milliseconds) | `slot_name` |
   | `[:replicant, :connection, :stalled]` | Queued work has made no progress for at least five seconds. A warning and event repeat every five seconds until progress resumes. | `byte_size`, `change_count`, `duration` (milliseconds without a completed frame) | `slot_name` |
   | `[:replicant, :buffer, :exhausted]` | Retained payload exceeds the available buffer budget. | `byte_size` | `slot_name`, `reason: :buffer_limit_exceeded` |

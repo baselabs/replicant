@@ -15,12 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Bounded unpaused-stream liveness detection (`receive_timeout`, default 60s),
-  reply-requested idle probes, generation-fenced timers and value-free health /
-  receive-timeout telemetry. Silent half-open connections now enter the existing
-  durable-checkpoint reconnect path. Intentional pauses and exported snapshots
-  are excluded; missing/invalidated slot recovery still fails closed.
-
+- Opt-in recovery for silent replication connections with `receive_timeout`.
+  Reports idle probes, receive timeouts, and waits for an active slot before
+  resuming from the durable checkpoint. Credit [Oliver Severin
+  Mulelid-Tynes](https://github.com/olivermt) for
+  [PR #15](https://github.com/baselabs/replicant/pull/15).
 
 ### Changed
 

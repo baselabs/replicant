@@ -106,6 +106,7 @@ defmodule Replicant do
   | `:batch_delivery` | Off | Sink-owned atomic batches. The keyword list defaults to `max_transactions: 100` and `max_delay_ms: 1000`. |
   | `:streaming` | Off | pgoutput in-progress streaming. The keyword list defaults to `max_concurrent_txns: 64`. An optional `:spill` list accepts `:dir` (the `replicant_spill` subdirectory of the system temporary directory) and `:max_spill_bytes` (16 times `:max_inflight_lag`). |
   | `:max_inflight_lag` | 64 MiB | Budgets queued payload bytes and separately bounds retained transaction and batch payload. |
+  | `:receive_timeout` | `:infinity` | Enable receive-silence recovery with an integer from 2 to 4,294,967,295 milliseconds. Applies during unpaused streaming, including incremental backfill. |
   | `:max_command_retries` | 5 | Caps repeated failures of pre-stream replication commands. |
   | `:messages` | `false` | Delivers pgoutput logical-decoding messages. Requires `c:Replicant.Sink.handle_message/2`. |
   | `:failover` | `false` | Requests a pgoutput failover slot on a compatible source. |
@@ -114,6 +115,13 @@ defmodule Replicant do
   below half of both thresholds. During a pause the source receives feedback
   at the durable checkpoint on a cadence derived from its session timeout.
   These budgets measure payload, separate from PostgreSQL's WAL retention.
+
+  The receive watchdog asks PostgreSQL to reply after half the effective
+  timeout. It warns and raises the deadline when needed to allow a walsender
+  time to read replies during a large filtered transaction. With a positive
+  `wal_sender_timeout`, the minimum deadline is half that setting plus the
+  greater of a quarter of that setting and 100 milliseconds. See the
+  [recovery guide](recover.md#recover-a-silent-stream).
 
   A batch can flush on count, delay, LSN span, a standalone message, or
   retained payload pressure (`:max_buffer_bytes`). Streamed rows can spill to

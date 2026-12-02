@@ -953,6 +953,13 @@ to detect a sink that stops completing work. See
 [upgrade and monitoring](../how-to/upgrade.md#migrate-backpressure-alerts) for WAL
 retention settings.
 
+Set `receive_timeout` when starting a pipeline to enable recovery from
+receive silence. The `:health` event marks a probe, `:receive_timeout`
+marks a timed-out stream, and `:slot_release_wait` reports that another
+backend still holds the slot. See
+[recover a silent stream](../how-to/recover.md#recover-a-silent-stream)
+for how the server timeout affects recovery.
+
 ## Verify delivery
 
 Run the final cell to check the mirror, checkpoint, projected rows and

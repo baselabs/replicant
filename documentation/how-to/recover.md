@@ -4,7 +4,7 @@ SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
 SPDX-License-Identifier: MIT
 -->
 
-# Recover a halted pipeline
+# Recover a stalled or halted pipeline
 
 Use this guide when a pipeline stops delivering. Read the reason in
 `Replicant.Telemetry` and restore the conditions that let the pipeline resume
@@ -59,3 +59,24 @@ progress for five seconds. Check the sink callback and its destination.
 During a pause the pipeline retains slot ownership and acknowledges its
 durable checkpoint. Monitor WAL retention separately, as described in
 [the upgrade guide](upgrade.md#migrate-backpressure-alerts).
+
+## Recover a silent stream
+
+Set `receive_timeout` in `Replicant.start_link/1` to enable automatic
+recovery. The watchdog runs during unpaused streaming. It stays idle during
+the connect checks, assembler retirement, and an exported snapshot.
+The probe reports the durable checkpoint and asks PostgreSQL for a keepalive.
+See the option reference for how the effective session `wal_sender_timeout`
+sets the minimum receive deadline.
+
+After a timeout, the replacement session checks the source and the slot.
+If another backend still holds the slot, Replicant checks once per second
+and emits `[:replicant, :connection, :slot_release_wait]`. It resumes from
+the durable checkpoint once the slot is free. This wait leaves
+`max_command_retries` available for command failures.
+
+When `wal_sender_timeout` is zero, the source may hold the old connection
+indefinitely. Replicant logs a warning when the wait starts. Check
+`pg_replication_slots.active_pid` and confirm which session holds the slot
+before releasing it. A missing or invalidated slot requires the recovery
+steps above.

@@ -74,3 +74,12 @@ updates = Enum.reduce(change.unchanged, change.record, &Map.put(&2, &1, nil))
 - Keep processing credits separate from durable acknowledgments. Monitor
   `pg_replication_slots` and source disk usage, and set a WAL retention
   budget using `max_slot_wal_keep_size`. See [telemetry](https://hexdocs.pm/baselabs_replicant/Replicant.Telemetry.html).
+
+## Monitor receive silence
+
+- Set `receive_timeout` in milliseconds to opt in to silent stream recovery.
+  Check the [recovery guide](documentation/how-to/recover.md#recover-a-silent-stream)
+  for the effect of the session's `wal_sender_timeout`.
+- Use `[:replicant, :connection, :health]` to observe probes,
+  `:receive_timeout` to observe reconnects, and `:slot_release_wait` to
+  detect when the previous backend still holds the slot.
