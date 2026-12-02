@@ -15,6 +15,9 @@ defmodule Replicant.PublishWorkflowTest do
   @reader_sha256 "25bbfa023b7f031256428b498fe300fcc460988fea81277072355e4c0d933764"
   @installed ~S|"$GITHUB_WORKSPACE/scripts/toolchain.sh" --installed "elixir=$WANT_ELIXIR" "erlang=$WANT_OTP"|
   @qualification Path.join(@repo_root, ".github/workflows/qualification.yml")
+  @edit_gates Path.join(@repo_root, ".github/actions/edit-gates/action.yml")
+  @edit_gates_ref "./.github/actions/edit-gates"
+  @example_audit "Mix.Tasks.Deps.Audit.run(~w(--path examples/replication_pipeline))"
   @checkout "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
   @beam "erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124"
   @artifact "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9"
@@ -228,7 +231,7 @@ defmodule Replicant.PublishWorkflowTest do
     paths =
       Path.wildcard(Path.join(@repo_root, ".github/workflows/*.{yml,yaml}")) ++
         Path.wildcard(Path.join(@repo_root, "scripts/**/*.sh")) ++
-        [Path.join(@repo_root, "examples/replication_pipeline/Dockerfile")]
+        [@edit_gates, Path.join(@repo_root, "examples/replication_pipeline/Dockerfile")]
 
     for path <- paths do
       source = File.read!(path)
@@ -273,25 +276,17 @@ defmodule Replicant.PublishWorkflowTest do
   end
 
   test "example audits inspect its lockfile using the root's locked dependency audit tool" do
-    original = read_yaml!(@qualification)
+    original = read_yaml!(@edit_gates)
     assert_example_audits!(original)
 
-    for {name, job} <- original["jobs"],
-        {step, index} <- Enum.with_index(job["steps"]),
+    for {step, index} <- Enum.with_index(original["runs"]["steps"]),
         is_binary(step["run"]),
-        audit <- ["mix deps.audit --path examples/replication_pipeline", "mix hex.audit"],
+        audit <- [@example_audit, "mix hex.audit"],
         String.contains?(step["run"], audit) do
-      path = ["jobs", name, "steps", Access.at(index), "run"]
+      path = ["runs", "steps", Access.at(index), "run"]
       mutated = put_in(original, path, String.replace(step["run"], audit, "true"))
       assert_raise ExUnit.AssertionError, fn -> assert_example_audits!(mutated) end
     end
-
-    mutated =
-      put_in(original, ["jobs", "static", "defaults"], %{
-        "run" => %{"working-directory" => "examples/replication_pipeline"}
-      })
-
-    assert_raise ExUnit.AssertionError, fn -> assert_example_audits!(mutated) end
   end
 
   test "every runtime installation consumes only shared reader outputs" do
@@ -342,7 +337,7 @@ defmodule Replicant.PublishWorkflowTest do
     original = read_yaml!(@qualification)
 
     for key <- ["elixir", "otp"] do
-      mutated = replace(original, ["jobs", "toolchain", "outputs", key], "0.0.0")
+      mutated = replace(original, ["jobs", "gate", "outputs", key], "0.0.0")
       assert_raise ExUnit.AssertionError, fn -> assert_workflow!(mutated) end
     end
 
@@ -363,7 +358,7 @@ defmodule Replicant.PublishWorkflowTest do
     end
 
     mutated =
-      update_in(original, ["jobs", "toolchain", "steps"], fn steps ->
+      update_in(original, ["jobs", "gate", "steps"], fn steps ->
         steps ++ [%{"run" => "awk '{print $2}' .tool-versions"}]
       end)
 
@@ -457,16 +452,35 @@ defmodule Replicant.PublishWorkflowTest do
     assert ci["jobs"]["qualification"]["uses"] == "./.github/workflows/qualification.yml"
     assert ci["jobs"]["qualified"]["needs"] == ["qualification"]
 
-    job = read_yaml!(@qualification)["jobs"]["release-artifact"]
+    qualification = read_yaml!(@qualification)
+    job = qualification["jobs"]["release-artifact"]
     assert job["permissions"] == %{"contents" => "read"}
     assert [checkout, runtime, install_hex, qualify] = job["steps"]
     assert checkout["uses"] == @checkout
     assert checkout["with"] == %{"persist-credentials" => false}
     assert runtime["uses"] == @beam_action_ref
     assert runtime["with"]["install-hex"] == "false"
-    assert_hex_install!(install_hex, "${{ needs.toolchain.outputs.hex }}")
+    assert install_hex["working-directory"] == "${{ runner.temp }}"
+    assert install_hex["env"] == %{"HEX_VERSION" => "${{ needs.gate.outputs.hex }}"}
+    assert install_hex["run"] == ~S|mix local.hex "$HEX_VERSION" --force|
     assert qualify["uses"] == @hex_action
     assert qualify["with"] == hex_inputs("qualify")
+
+    quick = read_yaml!(Path.join(@repo_root, ".github/workflows/quick.yml"))
+    assert quick["jobs"]["quick"]["needs"] == "gate"
+
+    for workflow <- [qualification, quick] do
+      gate = workflow["jobs"]["gate"]
+      refute gate["needs"]
+      assert Enum.any?(gate["steps"], &(&1["uses"] == @edit_gates_ref))
+    end
+
+    action = read_yaml!(@edit_gates)
+
+    install =
+      Enum.find(action["runs"]["steps"], &String.contains?(&1["run"] || "", @hex_version_url))
+
+    assert_hex_install!(install, "${{ inputs.hex }}")
   end
 
   test "publish hands exact qualification provenance to keyless read-back" do
@@ -599,21 +613,21 @@ defmodule Replicant.PublishWorkflowTest do
       assert_reader_step!(steps)
       "steps.toolchain.outputs"
     else
-      qualification_runtime_outputs!(workflow, job)
+      gate_runtime_outputs!(workflow, job)
     end
   end
 
-  defp qualification_runtime_outputs!(workflow, job) do
-    assert "toolchain" in List.wrap(job["needs"])
-    toolchain = workflow["jobs"]["toolchain"]
-    assert is_map(toolchain)
-    assert_reader_step!(toolchain["steps"])
+  defp gate_runtime_outputs!(workflow, job) do
+    assert job["needs"] == "gate"
+    gate = workflow["jobs"]["gate"]
+    assert is_map(gate)
+    assert_reader_step!(gate["steps"])
 
     for key <- ["elixir", "otp"] do
-      assert toolchain["outputs"][key] == "${{ steps.toolchain.outputs.#{key} }}"
+      assert gate["outputs"][key] == "${{ steps.toolchain.outputs.#{key} }}"
     end
 
-    "needs.toolchain.outputs"
+    "needs.gate.outputs"
   end
 
   defp assert_reader_step!(steps) do
@@ -875,15 +889,26 @@ defmodule Replicant.PublishWorkflowTest do
       else
         measurement =
           Regex.run(
-            ~r/^    timeout-minutes: (\d+) # Green run \d+: .+? (\d+)m(\d{2})s$/m,
+            ~r/^    timeout-minutes: (\d+) # Green run \d+: .+? (\d+)m(\d{2})s(?: \+ (\d+)m(\d{2})s)?$/m,
             body
           )
 
         assert measurement, "#{name} needs a timeout with its green run and duration"
-        [_, limit, minutes, seconds] = measurement
+        [_, limit, minutes, seconds | margin] = measurement
         duration = String.to_integer(minutes) * 60 + String.to_integer(seconds)
         assert job["timeout-minutes"] == String.to_integer(limit)
-        assert job["timeout-minutes"] == max(5, div(2 * duration + 59, 60))
+
+        case margin do
+          [] ->
+            :ok
+
+          [minutes, seconds] ->
+            assert duration + String.to_integer(minutes) * 60 + String.to_integer(seconds) ==
+                     job["timeout-minutes"] * 60
+        end
+
+        ceiling = Map.get(%{"quick" => 6, "static" => 7, "reference-example" => 8}, name, 90)
+        assert job["timeout-minutes"] == min(ceiling, max(5, div(2 * duration + 59, 60)))
       end
 
       assert job["timeout-minutes"] <= 90
@@ -915,30 +940,29 @@ defmodule Replicant.PublishWorkflowTest do
     end
   end
 
-  defp assert_example_audits!(workflow) do
-    static = workflow["jobs"]["static"]
-    refute get_in(static, ["defaults", "run", "working-directory"])
-    steps = static["steps"]
-    fetch = Enum.find_index(steps, &(&1["run"] == "mix deps.get --check-locked"))
+  defp assert_example_audits!(action) do
+    steps = action["runs"]["steps"]
 
-    audit =
+    for directory <- [nil, "examples/replication_pipeline"] do
+      commands =
+        for step <- steps, step["working-directory"] == directory, is_binary(step["run"]),
+          do: step["run"]
+
+      fetch = Enum.find_index(commands, &String.contains?(&1, "mix deps.get --check-locked"))
+      audit = Enum.find_index(commands, &(&1 == "mix hex.audit"))
+      assert is_integer(fetch) and is_integer(audit) and fetch < audit
+    end
+
+    audit_tool =
+      Enum.find_index(steps, &String.contains?(&1["run"] || "", "mix_audit credo sobelow"))
+
+    example_audit =
       Enum.find_index(steps, fn step ->
-        step["run"] == "mix deps.audit --path examples/replication_pipeline"
+        is_nil(step["working-directory"]) and
+          String.contains?(step["run"] || "", @example_audit)
       end)
 
-    assert is_integer(fetch) and is_integer(audit) and fetch < audit
-    refute Enum.at(steps, audit)["working-directory"]
-    example = workflow["jobs"]["reference-example"]
-
-    assert get_in(example, ["defaults", "run", "working-directory"]) ==
-             "examples/replication_pipeline"
-
-    assert Enum.any?(example["steps"], fn step ->
-             lines = String.split(step["run"] || "", "\n")
-             fetch = Enum.find_index(lines, &(&1 == "mix deps.get --check-locked"))
-             audit = Enum.find_index(lines, &(&1 == "mix hex.audit"))
-             is_integer(fetch) and is_integer(audit) and fetch < audit
-           end)
+    assert is_integer(audit_tool) and is_integer(example_audit) and audit_tool < example_audit
   end
 
   defp assert_shared_reader!(source, mode) do

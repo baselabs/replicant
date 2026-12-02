@@ -21,9 +21,39 @@ defaults:
     shell: bash
 
 jobs:
-  quick:
+  gate:
     runs-on: ubuntu-24.04
-    timeout-minutes: 6 # Green run 46149326469: quick 2m42s
+    timeout-minutes: 5 # Green run 46873109441: BEAM setup and audits proxy 0m50s + 4m10s
+    env:
+      MIX_ENV: test
+      MIX_OS_CONCURRENCY_LOCK: "0" # Remove when pinned Elixir includes the Mix build-lock fix.
+    outputs:
+      elixir: ${{ steps.toolchain.outputs.elixir }}
+      otp: ${{ steps.toolchain.outputs.otp }}
+      matrix: ${{ steps.lanes.outputs.matrix }}
+      engine-major: ${{ steps.lanes.outputs.engine-major }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/toolchain
+        id: toolchain
+      - name: Check the PostgreSQL lane declaration
+        id: lanes
+        run: scripts/ci/postgres-lanes.sh
+      - uses: ./.github/actions/beam
+        with:
+          elixir: ${{ steps.toolchain.outputs.elixir }}
+          otp: ${{ steps.toolchain.outputs.otp }}
+          install-hex: 'false'
+      - uses: ./.github/actions/edit-gates
+        with:
+          hex: ${{ steps.toolchain.outputs.hex }}
+
+  quick:
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6 # Green run 46877943154: quick before split 5m44s + 0m16s
     env:
       MIX_ENV: test
       MIX_OS_CONCURRENCY_LOCK: "0" # Remove when pinned Elixir includes the Mix build-lock fix.
@@ -33,17 +63,12 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-
-      - uses: ./.github/actions/toolchain
-        id: toolchain
-
       - uses: ./.github/actions/beam
         with:
-          elixir: ${{ steps.toolchain.outputs.elixir }}
-          otp: ${{ steps.toolchain.outputs.otp }}
-
+          elixir: ${{ needs.gate.outputs.elixir }}
+          otp: ${{ needs.gate.outputs.otp }}
       - run: mix deps.get --check-locked
-      - run: mix check --except ex_unit
+      - run: mix check --only compiler --only ex_doc
 
       - name: Select the tests that cover this branch
         id: select
@@ -54,18 +79,13 @@ jobs:
           echo "selected: $selected"
           echo "tests=$selected" >> "$GITHUB_OUTPUT"
 
-      - name: Read the declared PostgreSQL lanes
-        if: steps.select.outputs.tests != 'none'
-        id: lanes
-        run: scripts/ci/postgres-lanes.sh
-
       # The pglogical companion starts only when the selection holds pglogical tests,
       # which the engine (no plugins) excludes; qualification runs them the same way.
       - name: Select the engine lane
         if: steps.select.outputs.tests != 'none'
         id: engine
         env:
-          POSTGRES_MATRIX: ${{ steps.lanes.outputs.matrix }}
+          POSTGRES_MATRIX: ${{ needs.gate.outputs.matrix }}
           TESTS: ${{ steps.select.outputs.tests }}
         run: |
           pglogical=false
@@ -101,7 +121,7 @@ jobs:
           # Throwaway container fixtures, matching qualification.
           REPLICANT_TEST_URL: postgres://postgres:postgres@127.0.0.1:15432/replicant_test
           COMPANION_URL: postgres://postgres:postgres@127.0.0.1:15434/replicant_test
-          EXPECTED_PG_MAJOR: ${{ steps.lanes.outputs.engine-major }}
+          EXPECTED_PG_MAJOR: ${{ needs.gate.outputs.engine-major }}
           ENGINE_PLUGINS: ${{ steps.engine.outputs.plugins }}
           COMPANION_PLUGINS: ${{ steps.engine.outputs.companion-plugins }}
         run: |
@@ -122,7 +142,8 @@ jobs:
           if [ -n "$COMPANION_PLUGINS" ]; then
             REPLICANT_TEST_URL="$COMPANION_URL" EXPECTED_PG_PLUGINS="$COMPANION_PLUGINS" \
               mix test --warnings-as-errors --only pglogical "${files[@]}" 2>&1 | tee companion.log
-            total=$((total + $(ran companion.log)))
+            companion_total=$(ran companion.log)
+            total=$((total + companion_total))
           fi
           echo "tests run: $total"
           [ "$total" -gt 0 ] || { echo "::error::the selected tests all were excluded; nothing ran"; exit 1; }

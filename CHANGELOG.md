@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Quick and qualification run source and declaration checks before compiling
+  Replicant or starting PostgreSQL. Qualification verifies live test receipts
+  after the PostgreSQL matrix.
+
 ## [4.0.0] - 2026-12-02
 
 ### Changed

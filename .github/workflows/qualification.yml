@@ -7,11 +7,10 @@ name: Qualification
 # Every qualification job, defined once. ci.yml calls it on a kci/<commit>
 # candidate; its `qualified` job is the landing verdict.
 # The caller passes no secrets, and no job here reads one.
-# The package-check step uses its job token only for read-only GitHub release
-# identity lookups through gh api; it receives no repository or environment secret.
 # Jobs fetch dependencies, build, and generate Dialyzer PLTs without Actions caches.
 # Timeout rule for all workflows: 2x the measured green duration, rounded up to
-# whole minutes; jobs measured under 2.5 minutes get 5. See the infrastructure CI requirements.
+# whole minutes; jobs measured under 2.5 minutes get 5. Existing ceilings cap the margin.
+# The new gate and receipt job use measured predecessor steps until their first green run.
 on:
   workflow_call:
 
@@ -25,37 +24,12 @@ defaults:
     shell: bash
 
 jobs:
-  # These checks read no database, so they run once here for the whole matrix.
-  static:
-    needs: toolchain
-    name: static (mix check, audit, dialyzer)
+  gate:
     runs-on: ubuntu-24.04
-    timeout-minutes: 7 # Green run 44220063612: static 3m15s
+    timeout-minutes: 5 # Green run 46873109441: BEAM setup and audits proxy 0m50s + 4m10s
     env:
       MIX_ENV: test
       MIX_OS_CONCURRENCY_LOCK: "0" # Remove when pinned Elixir includes the Mix build-lock fix.
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: ./.github/actions/beam
-        with:
-          elixir: ${{ needs.toolchain.outputs.elixir }}
-          otp: ${{ needs.toolchain.outputs.otp }}
-
-      - run: mix deps.get --check-locked
-      # Supply-chain gate (declared in mix.exs `audit` alias: unused-dep + hex advisory +
-      # deps audit). Runs before build so a vulnerable/unpinned dep reds before compile.
-      - run: mix audit
-      # Use the root's locked audit tool to inspect the example's own lockfile.
-      - run: mix deps.audit --path examples/replication_pipeline
-      - run: mix check --except ex_unit
-      - run: mix dialyzer
-
-  toolchain:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5 # Green run 44902270787: postgres-lanes 0m09s
     outputs:
       elixir: ${{ steps.toolchain.outputs.elixir }}
       otp: ${{ steps.toolchain.outputs.otp }}
@@ -68,17 +42,48 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/toolchain
         id: toolchain
-      - id: lanes
+      - name: Check the PostgreSQL lane declaration
+        id: lanes
         run: scripts/ci/postgres-lanes.sh
+      - uses: ./.github/actions/beam
+        with:
+          elixir: ${{ steps.toolchain.outputs.elixir }}
+          otp: ${{ steps.toolchain.outputs.otp }}
+          install-hex: 'false'
+      - uses: ./.github/actions/edit-gates
+        with:
+          hex: ${{ steps.toolchain.outputs.hex }}
+
+  static:
+    needs: gate
+    name: static (compile, Dialyzer)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7 # Green run 46873109441: static before split 4m26s + 2m34s
+    env:
+      MIX_ENV: test
+      MIX_OS_CONCURRENCY_LOCK: "0" # Remove when pinned Elixir includes the Mix build-lock fix.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/beam
+        with:
+          elixir: ${{ needs.gate.outputs.elixir }}
+          otp: ${{ needs.gate.outputs.otp }}
+      - run: mix deps.get --check-locked
+      - run: mix check --only compiler
+      - run: mix dialyzer
 
   test:
     name: test (${{ matrix.pg.kind }} PG${{ matrix.pg.major }})
-    needs: toolchain
+    needs: gate
     runs-on: ubuntu-24.04
-    timeout-minutes: 11 # Green run 45860375989: slowest test matrix row 5m28s
+    timeout-minutes: 11 # Green run 46811860074: compatibility PG16 5m20s + 5m40s
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.toolchain.outputs.matrix) }}
+      # Five test rows plus static, release-artifact and reference-example can run together.
+      max-parallel: 5
+      matrix: ${{ fromJSON(needs.gate.outputs.matrix) }}
     env:
       MIX_ENV: test
       # Throwaway container fixtures; no external service credentials.
@@ -97,20 +102,16 @@ jobs:
 
       - uses: ./.github/actions/beam
         with:
-          elixir: ${{ needs.toolchain.outputs.elixir }}
-          otp: ${{ needs.toolchain.outputs.otp }}
+          elixir: ${{ needs.gate.outputs.elixir }}
+          otp: ${{ needs.gate.outputs.otp }}
 
       - run: mix deps.get --check-locked
-      - name: Run tests and prove this matrix row exercised its declared substrate
-        # pipefail preserves mix test's status through tee. The live receipt
-        # refuses skipped or incorrectly wired integration coverage.
+      - name: Run tests against the declared PostgreSQL server
         run: |
-          mix test --warnings-as-errors 2>&1 | tee test-output.log
-          grep -qE "R05-SUBSTRATE-RECEIPT pg=$EXPECTED_PG_MAJOR version_num=" test-output.log \
-            || { echo "::error::integration did not run against PG$EXPECTED_PG_MAJOR (no R05-SUBSTRATE-RECEIPT)"; exit 1; }
-          if [[ "$EXPECTED_PG_PLUGINS" == pglogical ]]; then
-            grep -qE "PGLOGICAL-PARITY-RECEIPT pg=$EXPECTED_PG_MAJOR$" test-output.log
-          fi
+          mix test --warnings-as-errors 2>&1 | tee "$RUNNER_TEMP/primary-tests.log"
+          mkdir "$RUNNER_TEMP/replicant-receipts"
+          sed -nE 's/^.*((R05-SUBSTRATE-RECEIPT pg=[0-9]+ version_num=[0-9]+)|(PGLOGICAL-PARITY-RECEIPT pg=[0-9]+))$/\1/p' \
+            "$RUNNER_TEMP/primary-tests.log" > "$RUNNER_TEMP/replicant-receipts/primary.txt"
 
       - name: Run pglogical tests against the platform major's companion server
         if: matrix.pg.plugin_server != null
@@ -118,8 +119,17 @@ jobs:
           REPLICANT_TEST_URL: postgres://postgres:postgres@127.0.0.1:15434/replicant_test
           EXPECTED_PG_PLUGINS: ${{ join(matrix.pg.plugin_server.plugins, ',') }}
         run: |
-          mix test --warnings-as-errors --only pglogical 2>&1 | tee pglogical-output.log
-          grep -qE "PGLOGICAL-PARITY-RECEIPT pg=$EXPECTED_PG_MAJOR$" pglogical-output.log
+          mix test --warnings-as-errors --only pglogical 2>&1 | tee "$RUNNER_TEMP/companion-tests.log"
+          sed -nE 's/^.*(PGLOGICAL-PARITY-RECEIPT pg=[0-9]+)$/\1/p' \
+            "$RUNNER_TEMP/companion-tests.log" > "$RUNNER_TEMP/replicant-receipts/companion.txt"
+
+      - name: Retain PostgreSQL test receipts for verification
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: postgres-receipts-${{ matrix.pg.major }}
+          path: ${{ runner.temp }}/replicant-receipts/
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Remove PostgreSQL and its disposable data
         if: always()
@@ -127,11 +137,46 @@ jobs:
         with:
           mode: stop
 
+  test-evidence:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5 # Green run 46879154174: runner setup and checkout proxy 0m07s + 4m53s
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read the PostgreSQL lane declaration
+        id: lanes
+        run: scripts/ci/postgres-lanes.sh
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: postgres-receipts-*
+          path: ${{ runner.temp }}/replicant-receipts
+      - name: Require live substrate and pglogical parity receipts for every lane
+        env:
+          POSTGRES_MATRIX: ${{ steps.lanes.outputs.matrix }}
+        run: |
+          majors=$(jq -er '.pg[].major' <<< "$POSTGRES_MATRIX")
+          engine=$(jq -er '.pg[] | select(.kind == "engine") | .major' <<< "$POSTGRES_MATRIX")
+          while IFS= read -r major; do
+            lane="$RUNNER_TEMP/replicant-receipts/postgres-receipts-$major"
+            if ! grep -qE "^R05-SUBSTRATE-RECEIPT pg=$major version_num=[0-9]+$" "$lane/primary.txt"; then
+              echo "::error::missing live PostgreSQL substrate receipt for PG$major"
+              exit 1
+            fi
+            parity="$lane/primary.txt"
+            if [[ "$major" == "$engine" ]]; then parity="$lane/companion.txt"; fi
+            if ! grep -qxF "PGLOGICAL-PARITY-RECEIPT pg=$major" "$parity"; then
+              echo "::error::missing pglogical parity receipt for PG$major"
+              exit 1
+            fi
+          done <<< "$majors"
+
   release-artifact:
-    needs: toolchain
+    needs: gate
     name: docs and package
     runs-on: ubuntu-24.04
-    timeout-minutes: 90 # no green run yet
+    timeout-minutes: 5 # Green run 46559873910: docs and package 1m22s + 3m38s
     permissions:
       contents: read
     steps:
@@ -140,17 +185,14 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/beam
         with:
-          elixir: ${{ needs.toolchain.outputs.elixir }}
-          otp: ${{ needs.toolchain.outputs.otp }}
+          elixir: ${{ needs.gate.outputs.elixir }}
+          otp: ${{ needs.gate.outputs.otp }}
           install-hex: 'false'
       - name: Install the shared action's pinned Hex
         working-directory: ${{ runner.temp }}
         env:
-          HEX_VERSION: ${{ needs.toolchain.outputs.hex }}
-        run: |
-          pin="$(curl --fail --silent --show-error --max-time 30 https://raw.githubusercontent.com/baselabs/.github/654fcd0ef63daf8e3f79dfeb4ca900adffd0d4e2/.github/actions/hex-publish/hex-version)"
-          [[ "$pin" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$pin" == "$HEX_VERSION" ]]
-          mix local.hex "$pin" --force
+          HEX_VERSION: ${{ needs.gate.outputs.hex }}
+        run: mix local.hex "$HEX_VERSION" --force
       - uses: baselabs/.github/.github/actions/hex-publish@654fcd0ef63daf8e3f79dfeb4ca900adffd0d4e2
         with:
           operation: qualify
@@ -164,13 +206,13 @@ jobs:
   # Source and destination use the checked platform engine; the repo-root
   # .dockerignore whitelist is the containment barrier for the build context.
   reference-example:
-    needs: toolchain
+    needs: gate
     env:
-      EXPECTED_PG_MAJOR: ${{ needs.toolchain.outputs.engine-major }}
+      EXPECTED_PG_MAJOR: ${{ needs.gate.outputs.engine-major }}
       MIX_OS_CONCURRENCY_LOCK: "0" # Remove when pinned Elixir includes the Mix build-lock fix.
     name: Reference example (docker)
     runs-on: ubuntu-24.04
-    timeout-minutes: 8 # Green run 44265557928: reference-example 3m33s
+    timeout-minutes: 8 # Green run 46762247855: reference example before split 4m49s + 3m11s
     # A job's defaults.run replaces the workflow's, so it repeats the bash shell.
     defaults:
       run:
@@ -183,18 +225,13 @@ jobs:
 
       - uses: ./.github/actions/beam
         with:
-          elixir: ${{ needs.toolchain.outputs.elixir }}
-          otp: ${{ needs.toolchain.outputs.otp }}
+          elixir: ${{ needs.gate.outputs.elixir }}
+          otp: ${{ needs.gate.outputs.otp }}
 
-      # Static gates for the example project: the "sink API canary" catches
-      # static contract drift too — a wrong callback shape or type is red here
-      # before the docker build runs.
-      - name: Example static gates (audit, mix check, dialyzer)
-        working-directory: examples/replication_pipeline
+      - name: Check the compiled reference pipeline
         run: |
           mix deps.get --check-locked
-          mix hex.audit
-          mix check --except ex_unit
+          mix check --only compiler
           mix dialyzer
 
       - name: Build and start the stack

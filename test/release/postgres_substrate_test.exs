@@ -84,8 +84,8 @@ defmodule Replicant.PostgresSubstrateTest do
   test "workflows use one substrate action, declared matrices, and unconditional cleanup" do
     qualification = yaml(".github/workflows/qualification.yml")
     test_job = qualification["jobs"]["test"]
-    assert test_job["needs"] == "toolchain"
-    assert test_job["strategy"]["matrix"] =~ "fromJSON(needs.toolchain.outputs.matrix)"
+    assert test_job["needs"] == "gate"
+    assert test_job["strategy"]["matrix"] =~ "fromJSON(needs.gate.outputs.matrix)"
     assert test_job["env"]["EXPECTED_PG_MAJOR"] == "${{ matrix.pg.expected_major }}"
 
     assert test_job["env"]["EXPECTED_PG_PLUGINS"] == "${{ join(matrix.pg.plugins, ',') }}"
@@ -97,6 +97,18 @@ defmodule Replicant.PostgresSubstrateTest do
     assert companion["env"]["EXPECTED_PG_PLUGINS"] =~ "matrix.pg.plugin_server.plugins"
     assert companion["run"] =~ "--only pglogical"
     assert companion["run"] =~ "PGLOGICAL-PARITY-RECEIPT"
+
+    assert Enum.any?(test_job["steps"], fn step ->
+             step["with"]["name"] == "postgres-receipts-${{ matrix.pg.major }}" and
+               step["with"]["if-no-files-found"] == "error"
+           end)
+
+    evidence = qualification["jobs"]["test-evidence"]
+    assert evidence["needs"] == "test"
+    assert Enum.any?(evidence["steps"], &(&1["with"]["pattern"] == "postgres-receipts-*"))
+
+    assertion = Enum.find(evidence["steps"], &String.contains?(&1["run"] || "", "R05-SUBSTRATE"))
+    assert assertion["run"] =~ "PGLOGICAL-PARITY-RECEIPT"
 
     for name <- ["test", "reference-example"] do
       steps = qualification["jobs"][name]["steps"]

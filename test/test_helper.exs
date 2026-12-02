@@ -2,7 +2,11 @@
 #
 # SPDX-License-Identifier: MIT
 
-ExUnit.start()
+if System.get_env("GITHUB_ACTIONS") == "true" do
+  ExUnit.start(formatters: [ExUnit.CLIFormatter, Replicant.Test.CIProgress])
+else
+  ExUnit.start()
+end
 
 defmodule Replicant.TestHelper do
   @moduledoc false

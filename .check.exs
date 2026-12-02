@@ -7,7 +7,7 @@
   parallel: false,
   retry: false,
   tools: [
-    # Qualification runs mix audit before the build and Dialyzer after this check.
+    # The CI edit gate runs the audits and CI runs Dialyzer after compilation.
     {:unused_deps, false},
     {:hex_audit, false},
     {:mix_audit, false},

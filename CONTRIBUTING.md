@@ -25,9 +25,11 @@ It uses pipx for the pinned REUSE linter. See
 
 ## CI
 
-Quick runs on work branches. It fetches locked dependencies, runs
-`mix check --except ex_unit`, and selects covering tests against the pinned
-engine. A newer push cancels the earlier Quick run for the branch.
+Quick runs on work branches. The edit gate checks formatting, source lint,
+dependency locks and advisories, license declarations, and release and substrate
+declarations. After it succeeds, Quick checks compilation and docs, then selects
+covering tests against the pinned engine. A newer push cancels the earlier Quick
+run for the branch.
 [Quick workflow](https://github.com/baselabs/replicant/blob/main/.github/workflows/quick.yml).
 
 Maintainers submit a `kci/<commit>` candidate. The `qualified` check must
@@ -35,10 +37,10 @@ succeed before `main` moves. GitHub-hosted runners execute the checks.
 Pull request and `main` pushes run no qualification.
 [CI workflow](https://github.com/baselabs/replicant/blob/main/.github/workflows/ci.yml).
 
-Qualification runs `mix audit`, `mix check --except ex_unit`, `mix test` on
-each supported PostgreSQL major, and Dialyzer. `mix check` covers formatting,
-compilation with warnings as errors, Credo, Sobelow, ExDoc with warnings as
-errors and REUSE. Qualification also builds the package and docs.
+Qualification uses the same edit gate. After it succeeds, compilation and
+Dialyzer, tests on all supported PostgreSQL majors, release archives and the
+reference stack run in parallel. The test evidence job requires the live
+substrate and pglogical parity receipts from the PostgreSQL matrix.
 [Qualification workflow](https://github.com/baselabs/replicant/blob/main/.github/workflows/qualification.yml).
 
 Compatibility majors use pinned upstream images. The platform engine lane
@@ -48,15 +50,16 @@ parity, schema halts and crash recovery. Integration tests read
 tutorial against the real server. Qualification uses fresh builds without
 dependency, build or Dialyzer PLT caches.
 
-Each job's timeout comment cites its slowest measured green run. An unmeasured
-publish job uses the unmeasured limit. Runtime setup reads the declared
-toolchain and refuses a different Elixir version, full OTP patch or Elixir OTP
+Each qualification and Quick job's timeout comment cites a green run and its
+margin. New job durations use predecessor measurements until their first green
+run. Runtime setup reads the declared toolchain and refuses a different Elixir
+version, full OTP patch or Elixir OTP
 build suffix. The example release image pins its own container toolchain.
 
 ### Reference stack
 
 The [reference pipeline](documentation/how-to/reference-deployment.md) is a
-separate Mix project with its own lockfile. The static job audits that lock.
+separate Mix project with its own lockfile. The edit gate audits that lock.
 The example job runs its checks, builds the stack, and verifies delivery,
 TOAST preservation and resume with no duplicate receipts. The root
 `.dockerignore` admits only explicit files used by the example image.

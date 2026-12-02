@@ -6,7 +6,7 @@
   parallel: false,
   retry: false,
   tools: [
-    # Qualification audits this lockfile and runs Dialyzer separately.
+    # The CI edit gate audits this lockfile and CI runs Dialyzer after compilation.
     {:unused_deps, false},
     {:hex_audit, false},
     {:dialyzer, false},

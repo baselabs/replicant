@@ -89,17 +89,18 @@ The commands below describe the CI gates. See [Testing](#testing) for the test c
 [Workflow](#workflow) for contribution and release responsibilities.
 
     mix deps.get --check-locked
-    mix check --except ex_unit
+    mix check --only compiler
     mix test
     mix dialyzer
     mix audit
 
 Update `CHANGELOG.md` under `[Unreleased]`.
 
-**Qualification runs in CI, through the landing.** The repository has no pre-commit hook. Its
-jobs cover `mix check`, the dependency audit, Dialyzer, `mix test` on supported PostgreSQL
-majors, docs and package, and the reference example. They run in
-`.github/workflows/qualification.yml`. Maintainers land a commit through a `kci/<commit>`
+**Qualification runs in CI, through the landing.** The repository has no pre-commit hook. The
+edit gate in `.github/workflows/qualification.yml` checks source and declarations before
+compilation, Dialyzer, tests on supported PostgreSQL majors, release archives and the reference
+example. The test evidence job verifies the matrix's live receipts.
+Maintainers land a commit through a `kci/<commit>`
 branch: `.github/workflows/ci.yml` runs those jobs once on it, and its final `qualified` job
 (which fails unless every job succeeded) is the verdict that moves `main`. A push to `main`
 runs nothing. No workflow runs repository code from a pull request. A fork's change is qualified
@@ -113,8 +114,8 @@ inside a test, so its failure fails the step.
 Qualification jobs do not cache dependencies, builds, or Dialyzer PLTs. Each candidate has
 a new cache scope, and a cache written on `main` would be restorable by candidates.
 
-Timeouts follow the infrastructure CI requirements. Comments name each job's slowest
-measured green run and duration; publishing uses the unmeasured limit until its own first run.
+Timeouts follow the infrastructure CI requirements. Qualification and Quick comments name the
+measured green run and margin. New jobs cite predecessor measurements until their first green run.
 All runtime installers take versions only from the shared `scripts/toolchain.sh` reader's
 outputs, select them strictly, and use its `--installed` check to refuse any Elixir, full OTP
 patch, or Elixir OTP build-suffix mismatch. The example Dockerfile documents why its immutable
@@ -127,8 +128,8 @@ Make the change, commit with named paths, and use the route in [Build and test](
 If CI goes red, fix forward in the next commit.
 
 Push the work branch to run `.github/workflows/quick.yml` and read its result once it finishes.
-A newer push cancels the older run. Quick fetches locked dependencies and runs
-`mix check --except ex_unit`. It then runs the tests `scripts/quick_tests.exs`
+A newer push cancels the older run. Quick runs the same edit gate as qualification, then checks
+compilation and docs. It runs the tests `scripts/quick_tests.exs`
 selects against the pinned PostgreSQL engine. The selector includes changed tests and tests
 that cover changed, deleted or
 renamed library modules and the direct dependents of changed library files. Changes to `mix.exs`,
@@ -214,7 +215,7 @@ they touch a workflow, a Dockerfile, a release script or a secret.
   `GRANT EXECUTE ON FUNCTION pg_catalog.pg_switch_wal()`; tests set
   `logical_decoding_work_mem` on `CURRENT_USER` only.
 - **Version-behavior tests** (`version_behavior_test.exs`) branch on the live major and emit an
-  `R05-SUBSTRATE-RECEIPT pg=<major>` line CI greps against `EXPECTED_PG_MAJOR`. **PG17+
+  `R05-SUBSTRATE-RECEIPT pg=<major>` line the test evidence job verifies. **PG17+
   failover tests** (`pg17_failover_test.exs`, `:pg17`) are auto-excluded below 17.
 - **Reference example** (`examples/replication_pipeline`, CI job `reference-example`): a
   docker-compose stack (platform engine → replicant release container → platform engine), the public sink
