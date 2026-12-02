@@ -15,6 +15,7 @@ defmodule Replicant.PublishWorkflowTest do
   @reader_sha256 "25bbfa023b7f031256428b498fe300fcc460988fea81277072355e4c0d933764"
   @installed ~S|"$GITHUB_WORKSPACE/scripts/toolchain.sh" --installed "elixir=$WANT_ELIXIR" "erlang=$WANT_OTP"|
   @qualification Path.join(@repo_root, ".github/workflows/qualification.yml")
+  @quick Path.join(@repo_root, ".github/workflows/quick.yml")
   @edit_gates Path.join(@repo_root, ".github/actions/edit-gates/action.yml")
   @edit_gates_ref "./.github/actions/edit-gates"
   @example_audit "loadpaths --no-deps-check + deps.audit --path examples/replication_pipeline"
@@ -290,7 +291,7 @@ defmodule Replicant.PublishWorkflowTest do
   end
 
   test "every runtime installation consumes only shared reader outputs" do
-    for path <- [@workflow, @qualification] do
+    for path <- [@workflow, @qualification, @quick] do
       original = read_yaml!(path)
       assert_workflow!(original)
 
@@ -303,23 +304,7 @@ defmodule Replicant.PublishWorkflowTest do
       assert installs != []
 
       for {name, index} <- installs do
-        for {key, value} <- [
-              {"elixir", "1.20.3-otp-29"},
-              {"otp", "29.0.5"},
-              {"elixir", nil},
-              {"otp", "${{ inputs.otp }}"},
-              {"version-file", ".tool-versions"},
-              {"version-type", "loose"}
-            ] do
-          mutated = replace(original, ["jobs", name, "steps", index, "with", key], value)
-          assert_raise ExUnit.AssertionError, fn -> assert_workflow!(mutated) end
-        end
-
-        mutated = update_in(original, ["jobs", name, "steps"], &List.delete_at(&1, index))
-        assert_raise ExUnit.AssertionError, fn -> assert_workflow!(mutated) end
-
-        mutated = replace(original, ["jobs", name, "steps", index, "uses"], @beam)
-        assert_raise ExUnit.AssertionError, fn -> assert_workflow!(mutated) end
+        assert_runtime_install_mutations!(original, name, index)
       end
 
       for {name, job} <- original["jobs"],
@@ -334,17 +319,11 @@ defmodule Replicant.PublishWorkflowTest do
       end
     end
 
+    for path <- [@qualification, @quick] do
+      assert_gate_runtime_mutations!(read_yaml!(path))
+    end
+
     original = read_yaml!(@qualification)
-
-    for key <- ["elixir", "otp"] do
-      mutated = replace(original, ["jobs", "gate", "outputs", key], "0.0.0")
-      assert_raise ExUnit.AssertionError, fn -> assert_workflow!(mutated) end
-    end
-
-    for name <- ["static", "test", "release-artifact", "reference-example"] do
-      mutated = replace(original, ["jobs", name, "needs"], nil)
-      assert_raise ExUnit.AssertionError, fn -> assert_workflow!(mutated) end
-    end
 
     for {path, value} <- [
           {["env", "WANT_ELIXIR"], "1.20.3-otp-29"},
@@ -466,7 +445,7 @@ defmodule Replicant.PublishWorkflowTest do
     assert qualify["uses"] == @hex_action
     assert qualify["with"] == hex_inputs("qualify")
 
-    quick = read_yaml!(Path.join(@repo_root, ".github/workflows/quick.yml"))
+    quick = read_yaml!(@quick)
     assert quick["jobs"]["quick"]["needs"] == "gate"
 
     for workflow <- [qualification, quick] do
@@ -585,17 +564,50 @@ defmodule Replicant.PublishWorkflowTest do
     end
   end
 
+  defp assert_runtime_install_mutations!(workflow, name, index) do
+    for {key, value} <- [
+          {"elixir", "1.20.3-otp-29"},
+          {"otp", "29.0.5"},
+          {"elixir", nil},
+          {"otp", "${{ inputs.otp }}"},
+          {"version-file", ".tool-versions"},
+          {"version-type", "loose"}
+        ] do
+      mutated = replace(workflow, ["jobs", name, "steps", index, "with", key], value)
+      assert_raise ExUnit.AssertionError, fn -> assert_workflow!(mutated) end
+    end
+
+    mutated = update_in(workflow, ["jobs", name, "steps"], &List.delete_at(&1, index))
+    assert_raise ExUnit.AssertionError, fn -> assert_workflow!(mutated) end
+
+    mutated = replace(workflow, ["jobs", name, "steps", index, "uses"], @beam)
+    assert_raise ExUnit.AssertionError, fn -> assert_workflow!(mutated) end
+  end
+
+  defp assert_gate_runtime_mutations!(workflow) do
+    for key <- ["elixir", "otp"] do
+      mutated = replace(workflow, ["jobs", "gate", "outputs", key], "0.0.0")
+      assert_raise ExUnit.AssertionError, fn -> assert_workflow!(mutated) end
+    end
+
+    for {name, job} <- workflow["jobs"], job["needs"] == "gate" do
+      mutated = replace(workflow, ["jobs", name, "needs"], nil)
+      assert_raise ExUnit.AssertionError, fn -> assert_workflow!(mutated) end
+    end
+  end
+
   defp assert_runtime_step!(workflow, job, steps, install, step, index) do
-    refute String.starts_with?(step["uses"] || "", "erlef/setup-beam@")
+    uses = step["uses"]
+    refute String.starts_with?(uses || "", "erlef/setup-beam@")
     script = step["run"] || ""
     script = String.replace(script, ~S|show "$RELEASE_COMMIT:.tool-versions"|, "")
     refute script =~ ".tool-versions"
 
-    if script =~ ~r/\b(?:mix|elixir|erl)\s/ do
+    if uses in [@edit_gates_ref, @hex_action] or script =~ ~r/\b(?:mix|elixir|erl)\s/ do
       assert is_integer(install) and install < index
     end
 
-    if step["uses"] == @beam_action_ref do
+    if uses == @beam_action_ref do
       source = runtime_output_source!(workflow, job, steps, index)
 
       assert Map.drop(step["with"], ["install-hex"]) == %{
