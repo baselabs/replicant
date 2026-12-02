@@ -945,8 +945,10 @@ defmodule Replicant.PublishWorkflowTest do
 
     for directory <- [nil, "examples/replication_pipeline"] do
       commands =
-        for step <- steps, step["working-directory"] == directory, is_binary(step["run"]),
-          do: step["run"]
+        for step <- steps,
+            step["working-directory"] == directory,
+            is_binary(step["run"]),
+            do: step["run"]
 
       fetch = Enum.find_index(commands, &String.contains?(&1, "mix deps.get --check-locked"))
       audit = Enum.find_index(commands, &(&1 == "mix hex.audit"))
