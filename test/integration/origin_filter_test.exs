@@ -5,6 +5,7 @@
 defmodule Replicant.Integration.OriginFilterTest do
   use ExUnit.Case, async: false
 
+  alias Replicant.Decoder.Plugin
   alias Replicant.Test.{ParitySink, PG16}
 
   @moduletag :integration
@@ -57,7 +58,7 @@ defmodule Replicant.Integration.OriginFilterTest do
 
     # Create the slot before writing so the fixture is retained and pglogical's
     # connect-time probe runs against the same queued WAL as the stream.
-    plugin = Replicant.Decoder.Plugin.module_for(decoder)
+    plugin = Plugin.module_for(decoder)
 
     Postgrex.query!(
       ctrl,
