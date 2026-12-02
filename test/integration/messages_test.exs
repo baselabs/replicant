@@ -630,7 +630,7 @@ defmodule Replicant.MessagesTest do
 
       Postgrex.query!(
         ctrl,
-        "INSERT INTO msg_noise (v) SELECT md5(id::text) FROM generate_series(1, 20_000) id",
+        "INSERT INTO msg_noise (v) SELECT md5(id::text) FROM generate_series(1, 20000) id",
         []
       )
 

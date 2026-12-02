@@ -161,7 +161,7 @@ defmodule Replicant.BatchDeliveryTest do
       )
 
       insert(ctrl, 1)
-      Postgrex.query!(ctrl, "INSERT INTO bd_noise SELECT generate_series(1, 20_000)", [])
+      Postgrex.query!(ctrl, "INSERT INTO bd_noise SELECT generate_series(1, 20000)", [])
       Postgrex.query!(ctrl, "SELECT pg_logical_emit_message(false, 'boundary', 'flush')", [])
 
       assert_receive {:message_waiting, assembler, message_lsn}, 15_000
@@ -335,7 +335,7 @@ defmodule Replicant.BatchDeliveryTest do
 
   defp reset_schema(c) do
     Postgrex.query!(c, "DROP PUBLICATION IF EXISTS bd_pub", [])
-    Postgrex.query!(c, "DROP TABLE IF EXISTS bd_orders", [])
+    Postgrex.query!(c, "DROP TABLE IF EXISTS bd_orders CASCADE", [])
     Postgrex.query!(c, "CREATE TABLE bd_orders (id int PRIMARY KEY, note text)", [])
     Postgrex.query!(c, "DROP TABLE IF EXISTS bd_sink_orders", [])
     Postgrex.query!(c, "CREATE TABLE bd_sink_orders (id int PRIMARY KEY, note text)", [])
