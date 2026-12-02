@@ -897,15 +897,7 @@ defmodule Replicant.PublishWorkflowTest do
         [_, limit, minutes, seconds | margin] = measurement
         duration = String.to_integer(minutes) * 60 + String.to_integer(seconds)
         assert job["timeout-minutes"] == String.to_integer(limit)
-
-        case margin do
-          [] ->
-            :ok
-
-          [minutes, seconds] ->
-            assert duration + String.to_integer(minutes) * 60 + String.to_integer(seconds) ==
-                     job["timeout-minutes"] * 60
-        end
+        assert_timeout_margin!(margin, duration, job["timeout-minutes"])
 
         ceiling = Map.get(%{"quick" => 6, "static" => 7, "reference-example" => 8}, name, 90)
         assert job["timeout-minutes"] == min(ceiling, max(5, div(2 * duration + 59, 60)))
@@ -913,6 +905,12 @@ defmodule Replicant.PublishWorkflowTest do
 
       assert job["timeout-minutes"] <= 90
     end
+  end
+
+  defp assert_timeout_margin!([], _duration, _limit), do: :ok
+
+  defp assert_timeout_margin!([minutes, seconds], duration, limit) do
+    assert duration + String.to_integer(minutes) * 60 + String.to_integer(seconds) == limit * 60
   end
 
   # Every external base image is the official Elixir image whose Elixir and OTP
@@ -944,15 +942,7 @@ defmodule Replicant.PublishWorkflowTest do
     steps = action["runs"]["steps"]
 
     for directory <- [nil, "examples/replication_pipeline"] do
-      commands =
-        for step <- steps,
-            step["working-directory"] == directory,
-            is_binary(step["run"]),
-            do: step["run"]
-
-      fetch = Enum.find_index(commands, &String.contains?(&1, "mix deps.get --check-locked"))
-      audit = Enum.find_index(commands, &(&1 == "mix hex.audit"))
-      assert is_integer(fetch) and is_integer(audit) and fetch < audit
+      assert_fetch_before_hex_audit!(steps, directory)
     end
 
     audit_tool =
@@ -965,6 +955,18 @@ defmodule Replicant.PublishWorkflowTest do
       end)
 
     assert is_integer(audit_tool) and is_integer(example_audit) and audit_tool < example_audit
+  end
+
+  defp assert_fetch_before_hex_audit!(steps, directory) do
+    commands =
+      for step <- steps,
+          step["working-directory"] == directory,
+          is_binary(step["run"]),
+          do: step["run"]
+
+    fetch = Enum.find_index(commands, &String.contains?(&1, "mix deps.get --check-locked"))
+    audit = Enum.find_index(commands, &(&1 == "mix hex.audit"))
+    assert is_integer(fetch) and is_integer(audit) and fetch < audit
   end
 
   defp assert_shared_reader!(source, mode) do
