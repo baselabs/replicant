@@ -33,8 +33,7 @@ defmodule Replicant.Spill do
           {:ok, %{device: device, path: path}}
 
         _ ->
-          # close the just-opened device so a post-open chmod failure can't leak an FD
-          _ = :file.close(device)
+          _ = discard(%{device: device, path: path})
           {:error, %Error{reason: :spill_io_failed}}
       end
     else
@@ -47,15 +46,27 @@ defmodule Replicant.Spill do
   @doc "Append one `{subxid, %Change{}}` frame; returns the frame's byte size."
   @spec append(handle(), non_neg_integer(), Change.t()) ::
           {:ok, pos_integer()} | {:error, Error.t()}
-  def append(%{device: device}, subxid, %Change{} = change) do
-    bin = :erlang.term_to_binary({subxid, change})
-    # 4-byte big-endian length prefix caps one frame at 4 GiB (far above any single
-    # %Change{}); the Task-3 reader relies on this framing to delimit frames.
-    frame = <<byte_size(bin)::32, bin::binary>>
+  def append(handle, subxid, change), do: append(handle, subxid, change, :infinity)
 
-    case :file.write(device, frame) do
-      :ok -> {:ok, byte_size(frame)}
-      {:error, _} -> {:error, %Error{reason: :spill_io_failed}}
+  @doc false
+  @spec append(handle(), non_neg_integer(), Change.t(), non_neg_integer() | :infinity) ::
+          {:ok, pos_integer()} | {:exhausted, pos_integer()} | {:error, Error.t()}
+  def append(%{device: device}, subxid, %Change{} = change, remaining) do
+    bin = :erlang.term_to_binary({subxid, change})
+    size = 4 + byte_size(bin)
+
+    cond do
+      remaining != :infinity and size > remaining ->
+        {:exhausted, size}
+
+      size - 4 > 0xFFFFFFFF ->
+        {:error, %Error{reason: :spill_io_failed}}
+
+      true ->
+        case :file.write(device, [<<byte_size(bin)::32>>, bin]) do
+          :ok -> {:ok, size}
+          {:error, _} -> {:error, %Error{reason: :spill_io_failed}}
+        end
     end
   rescue
     _ -> {:error, %Error{reason: :spill_io_failed}}
@@ -69,28 +80,38 @@ defmodule Replicant.Spill do
   end
 
   @doc "Close the device AND delete the file (commit-after-delivery / abort / reset / halt)."
-  @spec discard(handle()) :: :ok
+  @spec discard(handle()) :: :ok | {:error, Error.t()}
   def discard(%{device: device, path: path}) do
     _ = :file.close(device)
-    _ = File.rm(path)
-    :ok
+    rm(path)
+  rescue
+    _ -> {:error, %Error{reason: :spill_io_failed}}
   end
 
-  @doc "Delete a spill file at `path` if it exists (used when only the path is retained). Best-effort, value-free."
-  @spec rm(String.t()) :: :ok
+  @doc "Delete a spill file at `path` if it exists. Returns a value-free error if it cannot be removed."
+  @spec rm(String.t()) :: :ok | {:error, Error.t()}
   def rm(path) when is_binary(path) do
-    _ = File.rm(path)
-    :ok
+    case File.rm(path) do
+      :ok -> :ok
+      {:error, :enoent} -> :ok
+      {:error, _} -> {:error, %Error{reason: :spill_io_failed}}
+    end
+  rescue
+    _ -> {:error, %Error{reason: :spill_io_failed}}
   end
 
   @doc """
   Sweep THIS slot's spill subdir on the slot's pipeline start — removes any file a prior abnormal
   exit left (spec §5). Per-slot, NOT global: a global sweep would delete a concurrently-running
-  slot's active files. Best-effort and value-free.
+  slot's active files. Returns a value-free error if cleanup fails.
   """
-  @spec sweep_slot(String.t(), String.t()) :: :ok
+  @spec sweep_slot(String.t(), String.t()) :: :ok | {:error, Error.t()}
   def sweep_slot(base_dir, slot_name) do
-    _ = File.rm_rf(Path.join(base_dir, slot_name))
-    :ok
+    case File.rm_rf(Path.join(base_dir, slot_name)) do
+      {:ok, _paths} -> :ok
+      {:error, _reason, _path} -> {:error, %Error{reason: :spill_io_failed}}
+    end
+  rescue
+    _ -> {:error, %Error{reason: :spill_io_failed}}
   end
 end

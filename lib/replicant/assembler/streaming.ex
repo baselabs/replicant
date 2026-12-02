@@ -24,6 +24,7 @@ defmodule Replicant.Assembler.Streaming do
   # file. A no-op when spill is not configured. `observe_bytes` runs OUTSIDE handle_message/2's
   # value-free rescue, so a spill I/O fault is scrubbed to a value-free flag here, not raised.
   def maybe_spill(%Assembler{spill: nil} = asm), do: {:ok, asm}
+  def maybe_spill(%Assembler{spill_fault: %Error{}} = asm), do: {:ok, asm}
 
   def maybe_spill(%Assembler{max_inflight_lag: bound, stream_txns: streams} = asm) do
     resident_total = Enum.reduce(streams, 0, fn {_xid, b}, acc -> acc + b.resident_bytes end)
@@ -35,95 +36,61 @@ defmodule Replicant.Assembler.Streaming do
     end
   end
 
-  def spill_largest(%Assembler{stream_txns: streams} = asm) do
+  defp spill_largest(%Assembler{stream_txns: streams, spill: spill} = asm) do
     {top, buf} = Enum.max_by(streams, fn {_xid, b} -> b.resident_bytes end)
+    limit = Keyword.fetch!(spill, :max_spill_bytes)
+    remaining = limit - asm.spilled_total
 
-    case flush_buffer_tail(asm, top, buf) do
-      {:ok, spill_handle, wrote} ->
-        # Per-subxid frame counts of the flushed tail — so a spilled txn that later filters to EMPTY
-        # (all spilled subxids aborted) is detected at StreamCommit and routed through the CV1
-        # empty-suppression (spec §9 v1-indistinguishability), not delivered as an empty %Transaction{}.
-        by_subxid =
-          Enum.reduce(buf.changes, buf.spilled_by_subxid, fn {sx, _c}, m ->
-            Map.update(m, sx, 1, &(&1 + 1))
-          end)
+    with {:ok, handle} <- ensure_spill_open(asm, top, buf) do
+      case append_tail(handle, Enum.reverse(buf.changes), remaining) do
+        {:ok, wrote} ->
+          Telemetry.event([:replicant, :stream, :spilled], %{}, %{byte_size: wrote, change_count: 0})
+          {:ok, record_spill(asm, top, clear_spilled_tail(buf), handle, wrote)}
 
-        buf = %{
-          buf
-          | changes: [],
-            resident_bytes: 0,
-            spilled_bytes: buf.spilled_bytes + wrote,
-            spilled_by_subxid: by_subxid,
-            spill: spill_handle
-        }
-
-        spilled_total = asm.spilled_total + wrote
-        asm = %{asm | stream_txns: Map.put(streams, top, buf), spilled_total: spilled_total}
-
-        Telemetry.event([:replicant, :stream, :spilled], %{}, %{byte_size: wrote, change_count: 0})
-
-        # Disk ceiling (spec §8): the frame is already on disk; record the breach on `spill_fault` —
-        # the next StreamCommit halts on it (do_handle_message's spill_fault clause matches
-        # `%StreamCommit{}` only; the halt is DEFERRED to a commit boundary). Do NOT deliver past it.
-        if spilled_total > Keyword.fetch!(asm.spill, :max_spill_bytes) do
-          # Surface the disk-ceiling breach as the advertised value-free event (spec §11): byte_size is
-          # a count, reason is allowlisted (no telemetry.ex change). Lets operators observe exhaustion
-          # at the breach, not only via the halt reason on the next StreamCommit.
+        {:exhausted, wrote, frame_size} ->
           Telemetry.event([:replicant, :stream, :spill_exhausted], %{}, %{
-            byte_size: spilled_total,
+            byte_size: asm.spilled_total + wrote + frame_size,
             reason: :spill_exhausted
           })
 
-          {:ok, %{asm | spill_fault: %Error{reason: :spill_exhausted}}}
-        else
-          {:ok, asm}
-        end
+          asm = record_spill(asm, top, buf, handle, wrote)
+          {:halt, %Error{reason: :spill_exhausted}, asm}
 
-      {:error, %Error{} = err} ->
-        {:halt, err, asm}
+        {:error, error, wrote} ->
+          {:halt, error, record_spill(asm, top, buf, handle, wrote)}
+      end
+    else
+      {:error, error} -> {:halt, error, asm}
     end
   end
 
-  # Append the buffer's resident tail (oldest-first) to its spill file, opening lazily on first spill.
-  # `top` is the buffer's top-level xid (from spill_largest's Enum.max_by) — the spill file name.
-  def flush_buffer_tail(%Assembler{spill: spill} = asm, top, %{spill: existing} = buf) do
-    dir = Keyword.fetch!(spill, :dir)
+  defp ensure_spill_open(asm, top, %{spill: nil}),
+    do: Spill.open(Keyword.fetch!(asm.spill, :dir), asm.slot_name, top)
 
-    with {:ok, handle} <- ensure_spill_open(existing, dir, asm.slot_name, top),
-         {:ok, wrote} <- append_tail_or_discard(handle, existing, Enum.reverse(buf.changes)) do
-      {:ok, handle, wrote}
-    end
+  defp ensure_spill_open(_asm, _top, %{spill: handle}), do: {:ok, handle}
+
+  defp clear_spilled_tail(buf) do
+    by_subxid =
+      Enum.reduce(buf.changes, buf.spilled_by_subxid, fn {sx, _change}, counts ->
+        Map.update(counts, sx, 1, &(&1 + 1))
+      end)
+
+    %{buf | changes: [], resident_bytes: 0, spilled_by_subxid: by_subxid}
   end
 
-  def ensure_spill_open(nil, dir, slot_name, top), do: Spill.open(dir, slot_name, top)
-  def ensure_spill_open(handle, _dir, _slot, _top), do: {:ok, handle}
-
-  # On an append fault, discard a device we opened THIS call (existing == nil) so it can't leak an FD
-  # or an orphan partial file — mirroring Spill.open's own close-on-error boundary. A REUSED handle
-  # (existing != nil) stays owned by buf.spill in the un-mutated asm and is discarded at halt/reset,
-  # so it is NOT discarded here (double-close/rm would be the bug).
-  def append_tail_or_discard(handle, existing, tagged_changes) do
-    case append_tail(handle, tagged_changes) do
-      {:ok, wrote} ->
-        {:ok, wrote}
-
-      {:error, %Error{}} = err ->
-        if is_nil(existing), do: Spill.discard(handle)
-        err
-    end
+  defp record_spill(asm, top, buf, handle, wrote) do
+    buf = %{buf | spill: handle, spilled_bytes: buf.spilled_bytes + wrote}
+    %{asm | stream_txns: Map.put(asm.stream_txns, top, buf), spilled_total: asm.spilled_total + wrote}
   end
 
-  def append_tail(handle, tagged_changes) do
-    Enum.reduce_while(tagged_changes, {:ok, handle, 0}, fn {subxid, change}, {:ok, h, acc} ->
-      case Spill.append(h, subxid, change) do
-        {:ok, n} -> {:cont, {:ok, h, acc + n}}
-        {:error, %Error{}} = err -> {:halt, err}
+  defp append_tail(handle, tagged_changes, remaining) do
+    Enum.reduce_while(tagged_changes, {:ok, 0}, fn {subxid, change}, {:ok, wrote} ->
+      case Spill.append(handle, subxid, change, remaining - wrote) do
+        {:ok, size} -> {:cont, {:ok, wrote + size}}
+        {:exhausted, size} -> {:halt, {:exhausted, wrote, size}}
+        {:error, error} -> {:halt, {:error, error, wrote}}
       end
     end)
-    |> case do
-      {:ok, _h, total} -> {:ok, total}
-      {:error, %Error{}} = err -> err
-    end
   end
 
   # --- streamed-commit delivery (spec §5/§7) — moved from Assembler ---
@@ -136,13 +103,6 @@ defmodule Replicant.Assembler.Streaming do
         if MapSet.member?(buf.aborted, sx), do: acc, else: acc + c
       end)
 
-    asm = %{
-      asm
-      | stream_txns: Map.delete(asm.stream_txns, top),
-        current_stream_xid: nil,
-        spilled_total: asm.spilled_total - buf.spilled_bytes
-    }
-
     # Transactional messages tagged to an aborted subxid are dropped (mirrors the change-reject
     # above); the surviving ones must RIDE the txn even when it carries zero row-changes — the v1
     # path (Begin→Message→Commit) delivers exactly that (effect-once, spec §7.1). A message-bearing
@@ -152,24 +112,37 @@ defmodule Replicant.Assembler.Streaming do
 
     cond do
       resident == [] and spilled_live == 0 and live_messages == [] ->
-        # Empty after aborts (spilled or not) → v1-indistinguishable suppression (parent CV1, spec §7).
-        # Use Spill.discard (close + delete), NOT Spill.rm (delete only): this branch runs BEFORE the
-        # Spill.close below, so buf.spill is a live open device — Spill.rm would unlink the file but
-        # leak the FD (:emfile under repeated spill-then-all-aborted).
-        if buf.spill, do: Spill.discard(buf.spill)
-        suppress_empty_stream_commit(asm, lsn)
+        with {:ok, asm} <- discard_stream(asm, top, buf) do
+          suppress_empty_stream_commit(asm, lsn)
+        end
 
       buf.spill == nil ->
-        # Unspilled, non-empty (row-changes and/or a transactional message): the in-memory List
-        # replay (stamp commit_lsn + ordinals at replay).
         {changes, change_count} = replay_resident(resident, lsn)
+        asm = drop_stream(asm, top)
         deliver_stream_commit(asm, lsn, ts, buf.byte_size, changes, change_count, live_messages)
 
       true ->
-        # Spilled, non-empty: close the file for reading, deliver a lazy Reader over frames + tail.
+        # Close the writer before handing a lazy reader to the sink or batch.
         :ok = Spill.close(buf.spill)
         reader = Spill.Reader.new(buf.spill.path, resident, buf.aborted, lsn)
-        deliver_spilled_stream_commit(asm, lsn, ts, buf, reader)
+        deliver_spilled_stream_commit(drop_stream(asm, top), lsn, ts, buf, reader)
+    end
+  end
+
+  defp drop_stream(asm, top) do
+    current = if asm.current_stream_xid == top, do: nil, else: asm.current_stream_xid
+    %{asm | stream_txns: Map.delete(asm.stream_txns, top), current_stream_xid: current}
+  end
+
+  def discard_stream(asm, top, %{spill: nil}), do: {:ok, drop_stream(asm, top)}
+
+  def discard_stream(asm, top, buf) do
+    case Spill.discard(buf.spill) do
+      :ok ->
+        {:ok, drop_stream(%{asm | spilled_total: asm.spilled_total - buf.spilled_bytes}, top)}
+
+      {:error, error} ->
+        {:halt, error, asm}
     end
   end
 
@@ -210,11 +183,14 @@ defmodule Replicant.Assembler.Streaming do
       byte_size: buf.byte_size
     })
 
+    spill = {buf.spill.path, buf.spilled_bytes}
+
     if Assembler.skip?(asm, txn) do
-      Spill.rm(buf.spill.path)
-      {:skipped, lsn, asm}
+      with {:ok, asm} <- Assembler.release_committed_spill(asm, spill) do
+        {:skipped, lsn, asm}
+      end
     else
-      Assembler.apply_sink(asm, txn, buf.spill.path)
+      Assembler.apply_sink(asm, txn, spill)
     end
   end
 
@@ -342,16 +318,7 @@ defmodule Replicant.Assembler.Streaming do
     case {Map.fetch(asm.stream_txns, top), top == sub} do
       {{:ok, buf}, true} ->
         Telemetry.event([:replicant, :stream, :aborted], %{}, %{reason: :stream_abort})
-        if buf.spill, do: Spill.discard(buf.spill)
-        cleared = if asm.current_stream_xid == top, do: nil, else: asm.current_stream_xid
-
-        {:ok,
-         %{
-           asm
-           | stream_txns: Map.delete(asm.stream_txns, top),
-             current_stream_xid: cleared,
-             spilled_total: asm.spilled_total - buf.spilled_bytes
-         }}
+        discard_stream(asm, top, buf)
 
       {{:ok, buf}, false} ->
         # In-memory tail: reject-at-abort. Already-spilled frames can't be rejected from an

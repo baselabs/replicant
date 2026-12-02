@@ -72,24 +72,19 @@ defmodule Replicant.Assembler.Batch do
   # No [:sink, :committed] event: the txn is not delivered until flush_batch calls handle_batch.
   # Stored newest-first (prepend); flush_sink_batch reverses to ascending commit-LSN order.
   #
-  # `spill_path` (nil for a non-spilled txn) is the on-disk file backing this buffered txn's lazy
-  # Reader: the sink-owned batch OWNS the file until flush/reset (the txn is buffered, not delivered,
-  # so the deliver_now delete never runs for this path). Record it on `batch_spill_paths` so
-  # flush_sink_batch / reset_batch delete it exactly once — no orphan, no use-after-delete (the
-  # flush's handle_batch re-reads the Reader from the file). No path is recorded for the per-txn /
-  # lib+batch paths (they route to deliver_now, which deletes there) — the two are disjoint.
-  def buffer_for_delivery(%Assembler{} = asm, %Transaction{commit_lsn: lsn} = txn, spill_path) do
+  # A spilled transaction transfers its file and reservation to the batch until
+  # the sink finishes reading it.
+  def buffer_for_delivery(%Assembler{} = asm, %Transaction{commit_lsn: lsn} = txn, spill) do
     count = asm.batch_count + 1
 
     asm = %{
       Assembler.reset(asm)
       | batch_count: count,
         pending_lsn: lsn,
-        batch_txns: [txn | asm.batch_txns],
-        batch_spill_paths: prepend_path(asm.batch_spill_paths, spill_path)
+        batch_txns: [txn | asm.batch_txns]
     }
 
-    maybe_trip_batch(count, lsn, asm)
+    maybe_trip_batch(count, lsn, Assembler.retain_committed_spill(asm, spill))
   end
 
   # Shared flush-trigger predicate (spec §6) for BOTH batch modes: trip on the count cap OR the
@@ -107,10 +102,6 @@ defmodule Replicant.Assembler.Batch do
         {:buffered, asm}
     end
   end
-
-  # A non-spilled txn (spill_path nil) records nothing; a spilled txn prepends its file path.
-  def prepend_path(paths, nil), do: paths
-  def prepend_path(paths, path) when is_binary(path), do: [path | paths]
 
   # --- batch flush (spec §6/§7) — moved from Assembler ---
 
@@ -138,32 +129,7 @@ defmodule Replicant.Assembler.Batch do
 
     case result do
       {:ok, _returned} ->
-        # The batch (and every transactional message riding its txns) is durably delivered — emit
-        # the per-message [:message, :received] telemetry (spec §10), as deliver_now does for the
-        # non-batch modes. Sink-owned batch_delivery defers DELIVERY to handle_batch, so this is the
-        # message's delivery point for this mode.
-        Enum.each(txns, &Assembler.emit_txn_messages_received/1)
-
-        Telemetry.event([:replicant, :sink, :batch_committed], %{duration: duration}, %{
-          change_count: asm.batch_count,
-          commit_lsn: lsn,
-          reason: reason
-        })
-
-        # The batch is durable (handle_batch returned {:ok, _} having re-read each Reader from its
-        # spill file); delete the migrated spill files exactly once and clear the list. A non-spilled
-        # batch has an empty list → a harmless no-op.
-        Enum.each(asm.batch_spill_paths, &Spill.rm/1)
-
-        {:ok, lsn,
-         %{
-           asm
-           | batch_count: 0,
-             pending_lsn: nil,
-             batch_txns: [],
-             batch_spill_paths: [],
-             lib_checkpoint: max(asm.lib_checkpoint || 0, lsn)
-         }}
+        commit_sink_batch(asm, txns, lsn, reason, duration)
 
       {:sink_raised, %Spill.Error{}} ->
         # The lazy Reader raised a value-free Spill.Error while handle_batch forced its enumeration
@@ -190,6 +156,26 @@ defmodule Replicant.Assembler.Batch do
     end
   end
 
+  defp commit_sink_batch(asm, txns, lsn, reason, duration) do
+    count = asm.batch_count
+
+    case Assembler.reset_batch(asm) do
+      %{batch_spill_paths: []} = asm ->
+        Enum.each(txns, &Assembler.emit_txn_messages_received/1)
+
+        Telemetry.event([:replicant, :sink, :batch_committed], %{duration: duration}, %{
+          change_count: count,
+          commit_lsn: lsn,
+          reason: reason
+        })
+
+        {:ok, lsn, %{asm | lib_checkpoint: max(asm.lib_checkpoint || 0, lsn)}}
+
+      %{spill_fault: %Error{} = error} = asm ->
+        {:error, error, asm}
+    end
+  end
+
   # `reason` distinguishes the fault class for triage (:sink_failed default; :spill_io_failed for a
   # Reader fault). Centralized so the CV1 spill-file cleanup cannot drift between fault classes —
   # mirrors the maybe_trip_batch centralization for the two batch modes.
@@ -209,20 +195,8 @@ defmodule Replicant.Assembler.Batch do
           reason: reason
         })
 
-        # lib+batch NEVER records a spill path (a spilled lib+batch txn is deleted by deliver_now
-        # after the sink returns durable — only the CHECKPOINT is batched). The list is therefore
-        # always [] here; the delete loop is a no-op kept for symmetry with flush_sink_batch.
-        Enum.each(asm.batch_spill_paths, &Spill.rm/1)
-
-        {:ok, lsn,
-         %{
-           asm
-           | batch_count: 0,
-             pending_lsn: nil,
-             batch_spill_paths: [],
-             last_buffered_changes: [],
-             lib_checkpoint: max(asm.lib_checkpoint || 0, lsn)
-         }}
+        asm = Assembler.reset_batch(asm)
+        {:ok, lsn, %{asm | lib_checkpoint: max(asm.lib_checkpoint || 0, lsn)}}
 
       {:error, _store_reason} ->
         Telemetry.event([:replicant, :checkpoint_store, :failed], %{}, %{

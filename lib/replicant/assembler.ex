@@ -91,6 +91,7 @@ defmodule Replicant.Assembler do
           batch_count: non_neg_integer(),
           batch_txns: [Transaction.t()],
           batch_spill_paths: [String.t()],
+          batch_spilled_bytes: non_neg_integer(),
           last_buffered_changes: [Change.t()] | :spilled,
           pending_lsn: lsn() | nil,
           stream_floor: lsn() | nil,
@@ -141,6 +142,7 @@ defmodule Replicant.Assembler do
     batch_count: 0,
     batch_txns: [],
     batch_spill_paths: [],
+    batch_spilled_bytes: 0,
     last_buffered_changes: [],
     pending_lsn: nil,
     stream_floor: nil,
@@ -801,25 +803,16 @@ defmodule Replicant.Assembler do
     end
   end
 
-  # `spill_path` (default nil) is the on-disk spill file backing a lazy-Reader `%Transaction{}`: for a
-  # non-spilled txn it is nil and no file op happens (existing callers behave identically). For a
-  # spilled txn delivered per-txn / lib+batch, the file is deleted AFTER the sink call returns for
-  # ALL outcomes (in deliver_now, regardless of the result tuple — {:ok} durable OR fault-halt, spec
-  # §8). Sink-owned batch buffers the txn (with its Reader) and keeps the file until flush/reset (Task
-  # 8), so it RECORDS `spill_path` on `batch_spill_paths` (via buffer_for_delivery/3) for a single
-  # delete at flush_sink_batch / reset_batch — it never reaches deliver_now, so no double-delete.
+  # A committed spill's reservation transfers to the batch or is released after
+  # synchronous delivery, once its lazy reader no longer needs the file.
   @doc false
-  def apply_sink(%__MODULE__{} = asm, %Transaction{} = txn, spill_path \\ nil) do
+  def apply_sink(%__MODULE__{} = asm, %Transaction{} = txn, spill \\ nil) do
     if __MODULE__.Batch.sink_owned_batching?(asm),
-      do: __MODULE__.Batch.buffer_for_delivery(asm, txn, spill_path),
-      else: deliver_now(asm, txn, spill_path)
+      do: __MODULE__.Batch.buffer_for_delivery(asm, txn, spill),
+      else: deliver_now(asm, txn, spill)
   end
 
-  # Per-transaction delivery (sink-owned non-batch, and lib mode, incl. lib+batch which buffers
-  # AFTER the sink returns {:ok, _}). Prior apply_sink/2 body plus spill-path threading: `spill_path`
-  # is nil for a non-spilled txn (no file op) or the spilled file to delete after the sink call
-  # returns — for ALL outcomes, so a fault-halt cannot orphan it (spec §8).
-  defp deliver_now(%__MODULE__{sink: sink} = asm, %Transaction{} = txn, spill_path) do
+  defp deliver_now(%__MODULE__{sink: sink} = asm, %Transaction{} = txn, spill) do
     start_mono = System.monotonic_time(:millisecond)
 
     result =
@@ -833,16 +826,12 @@ defmodule Replicant.Assembler do
 
     duration = System.monotonic_time(:millisecond) - start_mono
 
-    # The spilled file is dead once the sink call returns — on {:ok} the data is durable; on a fault
-    # the pipeline halts and a restart re-streams a FRESH file. Delete it for ALL outcomes (spec §8)
-    # so a fault-halt can't orphan a 0600 spill file: at StreamCommit the buffer is already out of
-    # `stream_txns` and a per-txn / lib+batch path never records it on `batch_spill_paths`, so the
-    # halt's reset_streams |> reset_batch cannot reach it. Best-effort/value-free (no-op on a gone or
-    # already-faulted file — safe for the %Spill.Error{} Reader-fault branch). nil for a non-spilled
-    # txn (no file op). Sink-owned batch never reaches deliver_now (apply_sink routes it to
-    # buffer_for_delivery, which owns the path via batch_spill_paths) — no double-delete.
-    if spill_path, do: Spill.rm(spill_path)
+    with {:ok, asm} <- release_committed_spill(asm, spill) do
+      finish_delivery(asm, txn, result, duration)
+    end
+  end
 
+  defp finish_delivery(asm, txn, result, duration) do
     case result do
       {:ok, _lsn} ->
         # The txn (and any transactional messages riding it) is durably delivered — emit the
@@ -972,7 +961,10 @@ defmodule Replicant.Assembler do
 
   def write_checkpoint(%__MODULE__{mode: :lib, checkpoint_writer: writer}, lsn)
       when is_function(writer, 1) do
-    writer.(lsn)
+    case writer.(lsn) do
+      :ok -> :ok
+      _other -> {:error, :checkpoint_store_failed}
+    end
   rescue
     _ -> {:error, :checkpoint_store_failed}
   catch
@@ -1039,34 +1031,72 @@ defmodule Replicant.Assembler do
   """
   @spec reset_batch(t()) :: t()
   def reset_batch(%__MODULE__{batch_spill_paths: paths} = asm) do
-    # A discarded sink-owned batch re-streams from the durable checkpoint, so any migrated spill
-    # file must not survive (spec §5 reset cleanup). Delete the recorded files and clear the list.
-    Enum.each(paths, &Spill.rm/1)
+    cleanup =
+      Enum.reduce(paths, :ok, fn path, result ->
+        case Spill.rm(path) do
+          :ok -> result
+          {:error, _error} = failure -> failure
+        end
+      end)
 
+    asm =
+      case cleanup do
+        :ok ->
+          %{
+            asm
+            | spilled_total: asm.spilled_total - asm.batch_spilled_bytes,
+              batch_spill_paths: [],
+              batch_spilled_bytes: 0
+          }
+
+        {:error, error} ->
+          # Keep the reservation and the paths for the teardown's cleanup retry.
+          %{asm | spill_fault: error}
+      end
+
+    %{asm | batch_count: 0, pending_lsn: nil, batch_txns: [], last_buffered_changes: []}
+  end
+
+  @doc false
+  def retain_committed_spill(asm, nil), do: asm
+
+  def retain_committed_spill(asm, {path, bytes}) do
     %{
       asm
-      | batch_count: 0,
-        pending_lsn: nil,
-        batch_txns: [],
-        batch_spill_paths: [],
-        last_buffered_changes: []
+      | batch_spill_paths: [path | asm.batch_spill_paths],
+        batch_spilled_bytes: asm.batch_spilled_bytes + bytes
     }
   end
 
+  @doc false
+  def release_committed_spill(asm, nil), do: {:ok, asm}
+
+  def release_committed_spill(asm, {path, bytes} = spill) do
+    case Spill.rm(path) do
+      :ok -> {:ok, %{asm | spilled_total: asm.spilled_total - bytes}}
+      {:error, error} -> {:halt, error, retain_committed_spill(asm, spill)}
+    end
+  end
+
   @doc """
-  Discard all in-progress streamed transactions (on reconnect); loss=0 by re-stream (spec §9). Any
-  open spill file is deleted first (a reconnect re-streams from the durable checkpoint, so a stale
-  spill file must not survive — spec §5 reset cleanup), and `spilled_total` resets to 0.
+  Discard in-progress streamed transactions. Release their reservations as
+  each spill file is deleted.
   """
   @spec reset_streams(t()) :: t()
   def reset_streams(%__MODULE__{stream_txns: streams} = asm) do
-    Enum.each(streams, fn {_xid, buf} -> buf.spill && Spill.discard(buf.spill) end)
-    %{asm | stream_txns: %{}, current_stream_xid: nil, spilled_total: 0, spill_fault: nil}
+    asm = %{asm | current_stream_xid: nil, spill_fault: nil}
+
+    Enum.reduce(streams, asm, fn {xid, buf}, acc ->
+      case __MODULE__.Streaming.discard_stream(acc, xid, buf) do
+        {:ok, acc} -> acc
+        {:halt, error, acc} -> %{acc | spill_fault: error}
+      end
+    end)
   end
 
   @doc false
   @spec reset_replication(t()) :: t()
-  def reset_replication(asm), do: asm |> reset() |> reset_batch() |> reset_streams()
+  def reset_replication(asm), do: asm |> reset() |> reset_streams() |> reset_batch()
 
   @doc """
   Record the per-stream floor (the Connection's first-frame `wal_end` — where PG actually began

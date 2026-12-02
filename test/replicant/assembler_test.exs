@@ -2618,10 +2618,8 @@ defmodule Replicant.AssemblerTest do
          %{base: base} do
       alias Replicant.Decoder.Messages.StreamCommit
 
-      # Two sequential spilled streamed txns (xid 100 rows 1,2,3; xid 200 rows 4,5,6) buffered into the
-      # SAME open batch. This is the composition behavior Task 8 exists for: `prepend_path` must
-      # ACCUMULATE both paths so ALL survive to flush and ALL are deleted — a single-txn test can't
-      # catch a bug where recording replaces instead of accumulates (only the last file would delete).
+      # Retain both files through delivery. A single spilled transaction cannot
+      # detect a batch replacing its first spill path with the second.
       asm = spill_batch_asm(base, SpillBatchSink)
       {asm, path1} = stream_spilled_txn(asm, 100, 1..3)
 

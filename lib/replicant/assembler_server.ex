@@ -19,7 +19,7 @@ defmodule Replicant.AssemblerServer do
   """
   use GenServer
 
-  alias Replicant.{Assembler, Spill, Telemetry, Transaction}
+  alias Replicant.{Assembler, Error, Spill, Telemetry, Transaction}
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) do
@@ -95,13 +95,6 @@ defmodule Replicant.AssemblerServer do
         Keyword.get(opts, :max_inflight_lag)
       )
 
-    # The assembler owns every file from open through the sink's lazy read.
-    # Sweep leftovers from a prior process before this process owns any files.
-    if asm.spill do
-      Process.flag(:trap_exit, true)
-      Spill.sweep_slot(Keyword.fetch!(asm.spill, :dir), slot_name)
-    end
-
     snapshot_window =
       case Keyword.get(opts, :snapshot_window) do
         nil ->
@@ -115,20 +108,32 @@ defmodule Replicant.AssemblerServer do
           )
       end
 
-    {:ok,
-     %{
-       slot_name: slot_name,
-       asm: asm,
-       halted: false,
-       conn_pid: nil,
-       batch_timer: nil,
-       window: snapshot_window,
-       floor_lsn: 0,
-       last_applied: 0,
-       deferred_deliver: nil,
-       deferred_open: nil,
-       deferred_drain: nil
-     }}
+    with :ok <- prepare_spill(asm) do
+      {:ok,
+       %{
+         slot_name: slot_name,
+         asm: asm,
+         halted: false,
+         conn_pid: nil,
+         batch_timer: nil,
+         window: snapshot_window,
+         floor_lsn: 0,
+         last_applied: 0,
+         deferred_deliver: nil,
+         deferred_open: nil,
+         deferred_drain: nil
+       }}
+    else
+      {:error, error} -> {:stop, error}
+    end
+  end
+
+  defp prepare_spill(%Assembler{spill: nil}), do: :ok
+
+  # Crash leftovers count against the slot's disk budget until removed.
+  defp prepare_spill(%Assembler{spill: spill, slot_name: slot_name}) do
+    Process.flag(:trap_exit, true)
+    Spill.sweep_slot(Keyword.fetch!(spill, :dir), slot_name)
   end
 
   # Lib mode: bind the writer to the pipeline's CheckpointStore (the watermark is
@@ -246,20 +251,12 @@ defmodule Replicant.AssemblerServer do
     # maybe_spill flushes, else it stays resident + unaccounted and a single row > max_inflight_lag
     # never spills (CV2). Only a non-terminal {:ok, asm} carries a live buffer to account.
     #
-    # Then signal the Connection its NET spilled total (up on a fresh spill, DOWN when a spilled txn
-    # commits/aborts and frees disk) so the §4 in-flight-lag numerator can subtract spilled bytes
-    # (spec §5 — they are on disk, not RAM, so a legitimately-spilling txn does not trip the halt).
-    # Casting the NET post-dispatch total (not the observe delta) keeps the numerator from stranding
-    # stale-high after a large spilled txn commits. A plain send → the Connection's handle_info,
-    # matching the {:sink_committed, _} dispatch idiom.
-    before = state.asm.spilled_total
+    # Report the net bytes held on disk after any append, abort, or flush. The
+    # Connection subtracts these bytes from its in-flight lag estimate.
     result = account_after_handle(Assembler.handle_message(state.asm, message), bytes)
-    {:noreply, new_state} = disp = dispatch(result, from, state)
-
-    if new_state.asm.spilled_total != before,
-      do: send(from, {:spilled_bytes, new_state.asm.spilled_total})
-
-    disp
+    {:noreply, new_state} = dispatch(result, from, state)
+    report_spill_change(state, new_state)
+    {:noreply, new_state}
   end
 
   # The Connection seeds the lib-mode watermark from its connect-time store read, before streaming.
@@ -271,7 +268,7 @@ defmodule Replicant.AssemblerServer do
   # sink-owned mode / on the initial connect (no batch open). Never checkpoints — loss=0 by re-delivery.
   def handle_cast({:seed_lib_checkpoint, lsn}, %{asm: asm} = state) when is_integer(lsn) do
     asm = %{Assembler.reset_batch(asm) | lib_checkpoint: lsn}
-    {:noreply, cancel_batch_timer(%{state | asm: asm})}
+    finish_reset(cancel_batch_timer(state), asm)
   end
 
   # Sink-owned batch mode: on every (re)connect the Connection casts {:reset_batch} (start_streaming
@@ -280,14 +277,14 @@ defmodule Replicant.AssemblerServer do
   # re-buffer as a FRESH batch; effect-once holds, the durable sink checkpoint gates every ack).
   # lib_checkpoint (the span base) is left intact — it equals the last delivered batch's LSN.
   def handle_cast({:reset_batch}, %{asm: asm} = state) do
-    {:noreply, cancel_batch_timer(%{state | asm: Assembler.reset_batch(asm)})}
+    finish_reset(cancel_batch_timer(state), Assembler.reset_batch(asm))
   end
 
   # Streaming: on every (re)connect the Connection casts {:reset_streams}, discarding any
   # in-progress streamed transactions so a transient reconnect re-streams them from the durable
   # checkpoint (effect-once by spec §9; loss=0 by re-stream). A no-op when no stream is open.
   def handle_cast({:reset_streams}, %{asm: asm} = state) do
-    {:noreply, %{state | asm: Assembler.reset_streams(asm)}}
+    finish_reset(state, Assembler.reset_streams(asm))
   end
 
   # The Connection reports the per-stream floor (its first XLogData frame's wal_end — where PG began
@@ -336,7 +333,9 @@ defmodule Replicant.AssemblerServer do
   @impl true
   def handle_call(:reset_replication, _from, state) do
     state = cancel_batch_timer(state)
-    {:reply, :ok, %{state | asm: Assembler.reset_replication(state.asm)}}
+    {:noreply, new_state} = finish_reset(state, Assembler.reset_replication(state.asm))
+    report_spill_change(state, new_state)
+    {:reply, :ok, new_state}
   end
 
   # Post-halt: the teardown (spawned Supervisor.halt) is in flight and will terminate this
@@ -558,8 +557,12 @@ defmodule Replicant.AssemblerServer do
   end
 
   @impl true
-  def handle_info({:timeout, ref, :batch_timeout}, %{batch_timer: ref, halted: false} = state),
-    do: do_flush(%{state | batch_timer: nil}, :max_delay_ms)
+  def handle_info({:timeout, ref, :batch_timeout}, %{batch_timer: ref, halted: false} = state)
+      when is_reference(ref) do
+    {:noreply, new_state} = do_flush(%{state | batch_timer: nil}, :max_delay_ms)
+    report_spill_change(state, new_state)
+    {:noreply, new_state}
+  end
 
   def handle_info(_other, state), do: {:noreply, state}
 
@@ -569,6 +572,18 @@ defmodule Replicant.AssemblerServer do
     _ = Assembler.reset_replication(state.asm)
     :ok
   end
+
+  defp finish_reset(state, %Assembler{spill_fault: %Error{} = error} = asm),
+    do: dispatch({:halt, error, asm}, state.conn_pid, state)
+
+  defp finish_reset(state, asm), do: {:noreply, %{state | asm: asm}}
+
+  defp report_spill_change(%{asm: before}, %{asm: updated, conn_pid: pid})
+       when is_pid(pid) and before.spilled_total != updated.spilled_total do
+    send(pid, {:spilled_bytes, updated.spilled_total})
+  end
+
+  defp report_spill_change(_before, _after), do: :ok
 
   # Flush the open batch: write ONE checkpoint at the batch's highest LSN and ack it. A write
   # fault halts fail-closed (buffer discarded, no ack). `:empty` (a stale timer with no open
@@ -741,11 +756,10 @@ defmodule Replicant.AssemblerServer do
         # telemetry event is the observable halt channel — reason is a bare allowlisted atom, NEVER
         # the sink's return. Release any deferred reader call so it cannot hang across teardown.
         Telemetry.event([:replicant, :snapshot, :failed], %{}, %{reason: :snapshot_failed})
-        Replicant.Supervisor.halt(state.slot_name, {:snapshot, :snapshot_failed})
         release_deferred(state, {:error, :window_reset})
 
-        {:noreply,
-         %{state | halted: true, deferred_deliver: nil, deferred_open: nil, deferred_drain: nil}}
+        state = %{state | deferred_deliver: nil, deferred_open: nil, deferred_drain: nil}
+        dispatch({:halt, {:snapshot, :snapshot_failed}, state.asm}, state.conn_pid, state)
     end
   end
 
