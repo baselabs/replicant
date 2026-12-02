@@ -618,7 +618,8 @@ defmodule Replicant.PublishWorkflowTest do
     script = String.replace(script, ~S|show "$RELEASE_COMMIT:.tool-versions"|, "")
     refute script =~ ".tool-versions"
 
-    needs_beam = uses in [@edit_gates_ref, @hex_action, @pinned_hex_ref] or script == @covering_gate
+    needs_beam =
+      uses in [@edit_gates_ref, @hex_action, @pinned_hex_ref] or script == @covering_gate
 
     if needs_beam or script =~ ~r/\b(?:mix|elixir|erl)\s/ do
       assert is_integer(install) and install < index
