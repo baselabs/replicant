@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep append-log slot acknowledgments at the delivered checkpoint when a batch
+  is followed by a filtered transaction.
+
 ## [2.1.1] - 2026-12-01
 
 ### Changed

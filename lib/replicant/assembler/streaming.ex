@@ -251,30 +251,17 @@ defmodule Replicant.Assembler.Streaming do
     end
   end
 
-  # An empty streamed txn (spec §7 suppression) carries no changes to deliver, but it MUST NOT
-  # `{:skipped}`-ack ahead of an OPEN batch: in batch mode a buffered-but-unflushed txn has a
-  # commit_lsn BELOW this lsn (commit order), and `{:skipped}` acks the slot to `lsn` immediately
-  # (assembler_server.ex dispatch), which would advance `confirmed_flush` past that un-delivered /
-  # un-checkpointed WAL — a crash before flush then drops it (loss). When a batch is open, fold the
-  # empty txn's lsn INTO the batch (advance `pending_lsn` and re-check the span cap): the eventual
-  # flush acks it only AFTER the buffered data is durable, with no delivery, no `batch_count`
-  # increment, and `batch_txns` untouched (so a sink-owned flush never calls `handle_batch([])`).
-  # With no batch open there is nothing un-durable below this lsn, so skip-ack immediately —
-  # matching the non-batch path and v1-indistinguishability (spec §7). loss=0, effect-once preserved.
+  # A state mirror can release filtered WAL, but only after any earlier batched data
+  # is durable. An append log must retain its last delivered LSN even after the flush
+  # so the slot origin can still detect an external advance.
   def suppress_empty_stream_commit(%Assembler{} = asm, lsn) do
-    if Assembler.batch_pending?(asm) do
+    if Assembler.batch_pending?(asm) and Replicant.Sink.sink_kind(asm.sink) == :state_mirror do
       asm = %{asm | pending_lsn: lsn}
 
       if lsn - Assembler.span_base(asm) >= Keyword.fetch!(asm.batch, :max_span),
         do: {:flush, :max_span, asm},
         else: {:buffered, asm}
     else
-      # {:skipped_empty} (not {:skipped}): a WATERMARK skip acks lsn <= checkpoint
-      # unconditionally (below the durable frontier by construction), but an EMPTY
-      # txn's lsn sits ABOVE it — for an :append_log sink that ack would advance the
-      # slot past the durable delivered frontier and blind its origin callback to an
-      # out-of-band advance (Critical Rule 3's append clause). The dispatch clause
-      # gates this ack on sink kind; a state mirror acks (releases empty WAL).
       {:skipped_empty, lsn, asm}
     end
   end
