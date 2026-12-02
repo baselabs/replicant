@@ -226,7 +226,7 @@ defmodule Replicant.Connection do
        received_lsn: 0,
        stream_floor_lsn: nil,
        max_inflight_lag: Map.get(config, :max_inflight_lag, @default_max_inflight_lag),
-       flow: FlowControl.new(Map.get(config, :receive_timeout, 60_000)),
+       flow: FlowControl.new(Map.get(config, :receive_timeout, :infinity)),
        checkpoint_store: Map.get(config, :checkpoint_store),
        batch_delivery: Map.get(config, :batch_delivery),
        failover: Map.get(config, :failover, false),
@@ -1556,6 +1556,8 @@ defmodule Replicant.Connection do
 
   # Timer tokens fence both reconnects and re-arming after a deliberate pause.
   # Only actual protocol frames prove health; sending feedback cannot do so.
+  defp received(%{flow: %{receive_timeout: :infinity}} = state), do: state
+
   defp received(state) do
     %{
       state

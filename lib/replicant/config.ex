@@ -297,7 +297,7 @@ defmodule Replicant.Config do
   end
 
   defp fetch_receive_timeout(opts) do
-    case Keyword.get(opts, :receive_timeout, 60_000) do
+    case Keyword.get(opts, :receive_timeout, :infinity) do
       :infinity -> {:ok, :infinity}
       timeout when is_integer(timeout) and timeout >= 2 -> {:ok, timeout}
       _ -> {:error, :config_invalid}

@@ -32,9 +32,9 @@ defmodule Replicant.ConfigTest do
 
   alias Replicant.{Config, Error}
 
-  test "receive silence timeout has a bounded default and an explicit opt-out" do
+  test "receive silence timeout is opt-in" do
     opts = base_opts() ++ [sink: StateMirrorPersisted]
-    assert {:ok, %{receive_timeout: 60_000}} = Config.validate(opts)
+    assert {:ok, %{receive_timeout: :infinity}} = Config.validate(opts)
 
     assert {:ok, %{receive_timeout: :infinity}} =
              Config.validate(opts ++ [receive_timeout: :infinity])

@@ -30,7 +30,7 @@ defmodule Replicant.FlowControl do
           timer: {reference(), reference()} | nil
         }
 
-  defstruct receive_timeout: 60_000,
+  defstruct receive_timeout: :infinity,
             last_received: nil,
             health_timer: nil,
             probing: false,
@@ -48,7 +48,7 @@ defmodule Replicant.FlowControl do
             paused: false,
             timer: nil
 
-  def new(timeout \\ 60_000),
+  def new(timeout \\ :infinity),
     do: %__MODULE__{epoch: make_ref(), queue: :atomics.new(1, []), receive_timeout: timeout}
 
   def with_sender_timeout(flow, 0), do: %{flow | feedback_interval_ms: @max_feedback_interval_ms}
