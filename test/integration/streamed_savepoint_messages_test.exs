@@ -19,6 +19,7 @@ defmodule Replicant.StreamedSavepointMessagesTest do
         __MODULE__,
         &%{&1 | lsn: txn.commit_lsn, ids: ids, message_count: message_count}
       )
+
       {:ok, txn.commit_lsn}
     end
 
@@ -108,6 +109,7 @@ defmodule Replicant.StreamedSavepointMessagesTest do
             )
 
             flush_wal(flush)
+
             PG16.wait_until(
               fn ->
                 case buffer(slot, top) do
@@ -121,6 +123,7 @@ defmodule Replicant.StreamedSavepointMessagesTest do
               end,
               200
             )
+
             before = buffer(slot, top)
             message_xids = Enum.map(before.messages, & &1.xid) |> Enum.uniq()
 

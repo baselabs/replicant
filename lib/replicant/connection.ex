@@ -1456,6 +1456,7 @@ defmodule Replicant.Connection do
           flow = %{state.flow | paused: true, paused_at: System.monotonic_time(:millisecond)}
           state = %{state | flow: flow}
           flow_event(:paused, state)
+
           {:pause, [encode_status_update(state.checkpoint_lsn)],
            %{state | flow: schedule_feedback(flow)}}
         else

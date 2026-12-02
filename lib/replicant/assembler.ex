@@ -229,7 +229,6 @@ defmodule Replicant.Assembler do
 
   @doc false
   def buffered_bytes(asm) do
-
     streamed_bytes =
       Enum.reduce(asm.stream_txns, 0, fn {_xid, buf}, n -> n + buf.resident_bytes end)
 

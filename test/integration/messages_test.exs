@@ -610,8 +610,11 @@ defmodule Replicant.MessagesTest do
       start_pipeline(
         slot,
         sink,
-        [connection: PG16.pg_opts() ++ [parameters: [logical_decoding_work_mem: "64kB"]],
-         streaming: [], messages: true] ++ options
+        [
+          connection: PG16.pg_opts() ++ [parameters: [logical_decoding_work_mem: "64kB"]],
+          streaming: [],
+          messages: true
+        ] ++ options
       )
 
       assembler = Replicant.AssemblerServer.via(slot)

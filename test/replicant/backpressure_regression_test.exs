@@ -153,8 +153,10 @@ defmodule Replicant.BackpressureRegressionTest do
 
     asm = :sys.get_state(pid).asm
     assert [txn] = asm.batch_txns
+
     assert asm.batch_bytes ==
              :erlang.external_size(txn.changes) + :erlang.external_size(txn.messages)
+
     assert asm.batch_bytes > 0
     assert Assembler.reset_batch(asm).batch_bytes == 0
     assert {:ok, 0} = AssemblerServer.open_snapshot_window(pid, "public.t")
@@ -224,6 +226,7 @@ defmodule Replicant.BackpressureRegressionTest do
     assert asm.spill_fault == nil
     assert asm.spilled_total > 0
     assert {:transaction, _, 100, asm} = Assembler.handle_message(asm, %Commit{lsn: 100})
+
     assert {:transaction, _, 200, asm} =
              Assembler.handle_message(asm, %StreamCommit{xid: 1, commit_lsn: 200})
 
