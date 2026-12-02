@@ -19,7 +19,8 @@
 defmodule QuickTests do
   @whole_suite ~r{\A(mix\.exs|mix\.lock|\.tool-versions|config/.*|test/test_helper\.exs|test/support/.*
                  |\.github/postgres\.ref|\.github/postgres-lanes\.json|scripts/ci/postgres(-lanes)?\.sh
-                 |\.github/actions/(postgres|beam|toolchain|edit-gates)/.*|\.github/workflows/quick\.yml
+                 |\.github/actions/(postgres|beam|toolchain|edit-gates|pinned-hex)/.*
+                 |\.github/workflows/quick\.yml
                  |scripts/quick_tests\.exs)\z}x
 
   def main([base]) do

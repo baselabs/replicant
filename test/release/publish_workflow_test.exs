@@ -18,6 +18,10 @@ defmodule Replicant.PublishWorkflowTest do
   @quick Path.join(@repo_root, ".github/workflows/quick.yml")
   @edit_gates Path.join(@repo_root, ".github/actions/edit-gates/action.yml")
   @edit_gates_ref "./.github/actions/edit-gates"
+  @pinned_hex Path.join(@repo_root, ".github/actions/pinned-hex/action.yml")
+  @pinned_hex_ref "./.github/actions/pinned-hex"
+  @covering_check "python3 scripts/covering_parity.py check"
+  @covering_gate "python3 scripts/covering_parity.py gate"
   @example_audit "loadpaths --no-deps-check + deps.audit --path examples/replication_pipeline"
   @checkout "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
   @beam "erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124"
@@ -344,13 +348,15 @@ defmodule Replicant.PublishWorkflowTest do
     assert_raise ExUnit.AssertionError, fn -> assert_workflow!(mutated) end
   end
 
-  test "the shared reader action tests its parser before exposing versions by path" do
+  test "the shared reader action tests its parser by default before exposing versions by path" do
     original = read_yaml!(@toolchain_action)
     assert_toolchain_action!(original)
 
     for {path, value} <- [
           {["outputs", "elixir", "value"], "1.20.3-otp-29"},
           {["outputs", "otp", "value"], "29.0.5"},
+          {["inputs", "self-test", "default"], "false"},
+          {["runs", "steps", 0, "if"], "false"},
           {["runs", "steps", 0, "run"], "true"},
           {["runs", "steps", 1, "id"], "other"},
           {["runs", "steps", 1, "run"], ~s(bash scripts/toolchain.sh >> "$GITHUB_OUTPUT")},
@@ -448,17 +454,22 @@ defmodule Replicant.PublishWorkflowTest do
     quick = read_yaml!(@quick)
     assert quick["jobs"]["quick"]["needs"] == "gate"
 
-    for workflow <- [qualification, quick] do
+    gate_steps = [@covering_check, @covering_gate, @pinned_hex_ref, @edit_gates_ref]
+
+    for {workflow, expected_steps} <- [
+          {qualification, [@covering_check, @pinned_hex_ref, @edit_gates_ref]},
+          {quick, [@pinned_hex_ref, @covering_gate]}
+        ] do
       gate = workflow["jobs"]["gate"]
       refute gate["needs"]
-      assert Enum.any?(gate["steps"], &(&1["uses"] == @edit_gates_ref))
+      commands = Enum.map(gate["steps"], &(&1["run"] || &1["uses"]))
+      assert Enum.filter(commands, &(&1 in gate_steps)) == expected_steps
+      setup = Enum.find(gate["steps"], &(&1["uses"] == @pinned_hex_ref))
+      assert setup["with"] == %{"hex" => "${{ steps.toolchain.outputs.hex }}"}
     end
 
-    action = read_yaml!(@edit_gates)
-
-    install =
-      Enum.find(action["runs"]["steps"], &String.contains?(&1["run"] || "", @hex_version_url))
-
+    action = read_yaml!(@pinned_hex)
+    assert [install] = action["runs"]["steps"]
     refute install["working-directory"]
     assert install["run"] =~ "hex_dir=$(mktemp -d)"
     assert install["run"] =~ ~S|trap 'rm -rf -- "$hex_dir"' EXIT|
@@ -607,7 +618,9 @@ defmodule Replicant.PublishWorkflowTest do
     script = String.replace(script, ~S|show "$RELEASE_COMMIT:.tool-versions"|, "")
     refute script =~ ".tool-versions"
 
-    if uses in [@edit_gates_ref, @hex_action] or script =~ ~r/\b(?:mix|elixir|erl)\s/ do
+    needs_beam = uses in [@edit_gates_ref, @hex_action, @pinned_hex_ref] or script == @covering_gate
+
+    if needs_beam or script =~ ~r/\b(?:mix|elixir|erl)\s/ do
       assert is_integer(install) and install < index
     end
 
@@ -653,15 +666,21 @@ defmodule Replicant.PublishWorkflowTest do
     step = Enum.at(steps, reader)
     assert Map.drop(step, ["with"]) == %{"uses" => @toolchain, "id" => "toolchain"}
 
-    if Enum.any?(steps, &(&1["with"]["ref"] == @release_commit)) do
-      assert step["with"] == %{"path" => @runtime_file}
-    else
-      refute step["with"]
+    cond do
+      Enum.any?(steps, &(&1["with"]["ref"] == @release_commit)) ->
+        assert step["with"] == %{"path" => @runtime_file}
+
+      Enum.any?(steps, &(&1["run"] == @covering_gate)) ->
+        assert step["with"] == %{"self-test" => "false"}
+
+      true ->
+        refute step["with"]
     end
   end
 
   defp assert_toolchain_action!(action) do
     assert action["inputs"]["path"]["default"] == ".tool-versions"
+    assert action["inputs"]["self-test"]["default"] == "true"
     assert Enum.sort(Map.keys(action["outputs"])) == ["elixir", "hex", "otp"]
 
     for key <- ["elixir", "hex", "otp"] do
@@ -673,6 +692,7 @@ defmodule Replicant.PublishWorkflowTest do
              "steps" => [
                %{
                  "name" => "Test the shared toolchain reader",
+                 "if" => "inputs.self-test != 'false'",
                  "shell" => "bash",
                  "run" => "scripts/toolchain.sh --self-test"
                },

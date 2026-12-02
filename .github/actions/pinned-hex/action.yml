@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
+name: Pinned Hex
+description: Install the Hex client used by the pinned release action.
+inputs:
+  hex:
+    description: Hex version from the shared toolchain reader
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Match and install the release action's Hex version
+      shell: bash
+      env:
+        HEX_VERSION: ${{ inputs.hex }}
+      run: |
+        hex_dir=$(mktemp -d)
+        trap 'rm -rf -- "$hex_dir"' EXIT
+        cd "$hex_dir"
+        pin="$(curl --fail --silent --show-error --max-time 30 https://raw.githubusercontent.com/baselabs/.github/654fcd0ef63daf8e3f79dfeb4ca900adffd0d4e2/.github/actions/hex-publish/hex-version)"
+        [[ "$pin" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$pin" == "$HEX_VERSION" ]]
+        mix local.hex "$pin" --force

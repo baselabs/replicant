@@ -2,8 +2,9 @@
 #
 # SPDX-License-Identifier: MIT
 
-# Quick and qualification expand to the same ordered gate commands.
+# Quick runs these commands. The parity check verifies their order in qualification.
 gate = [
+  "python3 scripts/covering_parity.py check",
   "scripts/toolchain.sh --self-test",
   "scripts/ci/postgres-lanes.sh > /dev/null",
   { run = "mix format --check-formatted --no-compile", env = { MIX_ENV = "test", MIX_OS_CONCURRENCY_LOCK = "0" } },
@@ -61,28 +62,29 @@ mix run --no-compile --no-deps-check --no-start -e '
 setup = ["actions/checkout", "erlef/setup-beam"]
 
 [[ci_only]]
-job = "gate"
+job = "qualification/gate"
+step = "Install the workflow parser on hosted runners when needed"
+reason = "Installs an Ubuntu system package if the hosted runner's Python lacks PyYAML."
+
+[[ci_only]]
+job = "qualification/gate"
 step = "Read the runtime versions"
 reason = "Takes the version file path from an action input and exports versions for runtime setup and downstream jobs."
 
 [[ci_only]]
-job = "gate"
+job = "qualification/gate"
 step = "Refuse a differing runtime"
 reason = "Checks the runtime installed on the runner against the versions passed to the setup action."
 
 [[ci_only]]
-job = "gate"
+job = "qualification/gate"
 step = "Match and install the release action's Hex version"
 reason = "Uses the Hex version exported by the workflow's toolchain step to prepare the runner."
 
 [[ci_only]]
-job = "gate"
+job = "qualification/gate"
 step = "Export the PostgreSQL lane matrix"
 reason = "Publishes the validated lane declaration as GitHub Actions job outputs."
-
-[[ignore_env]]
-name = "GATE_CLASS"
-reason = "Classifies the job for CI reporting."
 
 [[ignore_env]]
 name = "MIX_ENV"

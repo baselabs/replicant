@@ -4,10 +4,6 @@
 
 name: Edit gates
 description: Check the source and declarations before building or starting PostgreSQL.
-inputs:
-  hex:
-    description: Hex version from the shared toolchain reader
-    required: true
 runs:
   using: composite
   steps:
@@ -28,18 +24,6 @@ runs:
       run: |
         cd examples/replication_pipeline
         mix format --check-formatted --no-compile
-
-    - name: Match and install the release action's Hex version
-      shell: bash
-      env:
-        HEX_VERSION: ${{ inputs.hex }}
-      run: |
-        hex_dir=$(mktemp -d)
-        trap 'rm -rf -- "$hex_dir"' EXIT
-        cd "$hex_dir"
-        pin="$(curl --fail --silent --show-error --max-time 30 https://raw.githubusercontent.com/baselabs/.github/654fcd0ef63daf8e3f79dfeb4ca900adffd0d4e2/.github/actions/hex-publish/hex-version)"
-        [[ "$pin" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$pin" == "$HEX_VERSION" ]]
-        mix local.hex "$pin" --force
 
     - name: Check library dependency declaration and lockfile
       shell: bash

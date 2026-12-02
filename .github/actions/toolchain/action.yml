@@ -8,6 +8,9 @@ inputs:
   path:
     description: Tool versions file in the source checkout.
     default: .tool-versions
+  self-test:
+    description: Run the reader self-test unless the caller's gate runs it.
+    default: 'true'
 outputs:
   elixir:
     description: The default Elixir version.
@@ -22,6 +25,7 @@ runs:
   using: composite
   steps:
     - name: Test the shared toolchain reader
+      if: inputs.self-test != 'false'
       shell: bash
       run: scripts/toolchain.sh --self-test
     - name: Read the runtime versions

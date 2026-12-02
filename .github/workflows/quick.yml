@@ -37,18 +37,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install the workflow parser on hosted runners when needed
+        run: |
+          if ! python3 -c 'import yaml' 2>/dev/null; then
+            sudo apt-get update -q
+            sudo apt-get install -y -q --no-install-recommends python3-yaml
+          fi
       - uses: ./.github/actions/toolchain
         id: toolchain
-      - name: Check the PostgreSQL lane declaration
-        run: scripts/ci/postgres-lanes.sh > /dev/null
+        with:
+          self-test: 'false' # The covering gate runs the reader's self-test.
       - uses: ./.github/actions/beam
         with:
           elixir: ${{ steps.toolchain.outputs.elixir }}
           otp: ${{ steps.toolchain.outputs.otp }}
           install-hex: 'false'
-      - uses: ./.github/actions/edit-gates
+      - uses: ./.github/actions/pinned-hex
         with:
           hex: ${{ steps.toolchain.outputs.hex }}
+      - name: Run the covering gate
+        run: python3 scripts/covering_parity.py gate
       - name: Export the PostgreSQL lane matrix
         id: lanes
         run: scripts/ci/postgres-lanes.sh >> "$GITHUB_OUTPUT"
