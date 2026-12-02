@@ -5,7 +5,7 @@
 defmodule Replicant.MixProject do
   use Mix.Project
 
-  @version "3.1.0"
+  @version "4.0.0"
   @source_url "https://github.com/baselabs/replicant"
 
   def project do

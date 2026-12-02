@@ -23,7 +23,7 @@ you write, starting with an optional snapshot of existing rows.
 
 ## Install
 
-Add `{:replicant, "~> 3.1"}` to your Mix dependencies.
+Add `{:replicant, "~> 4.0"}` to your Mix dependencies.
 
 ## Record committed changes
 
