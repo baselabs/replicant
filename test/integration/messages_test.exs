@@ -691,8 +691,10 @@ defmodule Replicant.MessagesTest do
           slot,
           MessageSink,
           messages: true,
-          streaming: [max_concurrent_txns: 64],
-          spill: [dir: spill_dir, max_spill_bytes: 64 * 1024 * 1024],
+          streaming: [
+            max_concurrent_txns: 64,
+            spill: [dir: spill_dir, max_spill_bytes: 64 * 1024 * 1024]
+          ],
           go_forward_only: true
         )
 
