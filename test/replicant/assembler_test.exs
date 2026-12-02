@@ -2152,12 +2152,23 @@ defmodule Replicant.AssemblerTest do
       {:ok, asm} =
         Assembler.handle_message(asm, %Insert{xid: 100, relation_id: 1, tuple_data: {"1"}})
 
-      # spills a frame > 50 → :spill_exhausted recorded AND the advertised event fires (value-free:
-      # byte_size is a count, reason is allowlisted). Deterministic — telemetry is synchronous.
       asm = Assembler.observe_bytes(asm, 60)
       assert %Replicant.Error{reason: :spill_exhausted} = asm.spill_fault
       assert_received {:exhausted, %{reason: :spill_exhausted, byte_size: bytes}} when bytes > 50
       :telemetry.detach({__MODULE__, :spill_exhausted})
+
+      # The first frame alone exceeds the budget, so no frame reaches disk.
+      assert asm.spilled_total == 0
+
+      for path <- Path.wildcard(Path.join([base, "sp", "*.spill"])) do
+        assert File.stat!(path).size == 0
+      end
+
+      assert {:halt, %Replicant.Error{reason: :spill_exhausted}, asm} =
+               Assembler.handle_message(asm, %Messages.StreamCommit{xid: 100, commit_lsn: 900})
+
+      Assembler.reset_replication(asm)
+      assert Path.wildcard(Path.join([base, "sp", "*.spill"])) == []
     end
 
     test "a Reader faulting mid-read (spill file gone) halts :spill_io_failed through deliver_now (NOT :sink_failed), value-free",
@@ -2416,6 +2427,36 @@ defmodule Replicant.AssemblerTest do
       assert File.ls!(Path.join(base, "sp")) == []
       assert asm.stream_txns == %{}
       assert asm.batch_spill_paths == []
+    end
+
+    test "a batch-owned spill consumes disk budget until the reader is flushed", %{base: base} do
+      {asm, first_path} = spill_batch_setup(base, SpillBatchSink)
+      first_size = File.stat!(first_path).size
+      ceiling = first_size + div(first_size, 2)
+      asm = %{asm | spill: Keyword.put(asm.spill, :max_spill_bytes, ceiling)}
+
+      assert {:buffered, asm} =
+               Assembler.handle_message(asm, %StreamCommit{xid: 100, commit_lsn: 900})
+
+      {asm, second_path} = stream_spilled_txn(asm, 200, 4..6)
+      second_size = File.stat!(second_path).size
+      assert second_size > 0
+      assert first_size + second_size <= ceiling
+      assert asm.spilled_total == first_size + second_size
+      assert %Replicant.Error{reason: :spill_exhausted} = asm.spill_fault
+
+      assert {:ok, 900, asm} = Assembler.flush_batch(asm, :max_delay_ms)
+      assert_received {:bd, 1}
+      assert_received {:bd, 2}
+      assert_received {:bd, 3}
+      refute File.exists?(first_path)
+      assert asm.spilled_total == second_size
+
+      assert {:halt, %Replicant.Error{reason: :spill_exhausted}, asm} =
+               Assembler.handle_message(asm, %StreamCommit{xid: 200, commit_lsn: 1000})
+
+      Assembler.reset_replication(asm)
+      assert File.ls!(Path.join(base, "sp")) == []
     end
 
     test "a spilled txn in a sink-owned batch migrates its spill file to the batch; flush deletes it (no orphan, no use-after-delete)",
