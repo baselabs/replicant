@@ -45,7 +45,11 @@ runs:
 
     - name: Check the Hex package declaration
       shell: bash
-      run: mix run --no-compile --no-deps-check --no-start scripts/ci/check_package.exs
+      run: |
+        package_dir=$(mktemp -d "$RUNNER_TEMP/replicant-package.XXXXXX")
+        trap 'rm -rf -- "$package_dir"' EXIT
+        mix hex.build --unpack --output "$package_dir/unpacked"
+        elixir scripts/ci/check_package.exs "$package_dir/unpacked"
 
     - name: Audit library Hex dependencies
       shell: bash
@@ -71,27 +75,18 @@ runs:
     - name: Audit both lockfiles with the library's locked advisory tool
       shell: bash
       run: |
-        mix run --no-compile --no-deps-check --no-start -e 'Mix.Tasks.Deps.Audit.run([])'
-        mix run --no-compile --no-deps-check --no-start -e '
-          Mix.Tasks.Deps.Audit.run(~w(--path examples/replication_pipeline))
-        '
+        mix 'do' loadpaths --no-deps-check + deps.audit
+        mix 'do' loadpaths --no-deps-check + deps.audit --path examples/replication_pipeline
 
-    - name: Lint library source
+    - name: Lint library and reference pipeline source
       shell: bash
       run: |
-        mix run --no-compile --no-deps-check --no-start -e 'Mix.Tasks.Credo.run(["--strict"])'
-        mix run --no-compile --no-deps-check --no-start -e '
-          Mix.Tasks.Sobelow.run(~w(--exit medium --no-router --skip))
-        '
+        lint_source() {
+          mix 'do' loadpaths --no-deps-check + credo --strict + sobelow --exit medium --no-router --skip
+        }
 
-    - name: Lint reference pipeline source
-      shell: bash
-      working-directory: examples/replication_pipeline
-      run: |
-        mix run --no-compile --no-deps-check --no-start -e 'Mix.Tasks.Credo.run(["--strict"])'
-        mix run --no-compile --no-deps-check --no-start -e '
-          Mix.Tasks.Sobelow.run(~w(--exit medium --no-router --skip))
-        '
+        lint_source
+        (cd examples/replication_pipeline && lint_source)
 
     - name: Check release, workflow, and substrate contracts
       shell: bash

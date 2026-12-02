@@ -11,7 +11,7 @@ defmodule Replicant.PostgresSubstrateTest do
     with_reader(fn declaration, reference, paths ->
       {output, 0, result} = read_lanes(declaration, reference, paths)
       assert output == ""
-      matrix = Jason.decode!(result["matrix"])["pg"]
+      matrix = JSON.decode!(result["matrix"])["pg"]
       [engine | compatibility] = matrix
       lanes = declaration["compatibility"]
       assert engine["kind"] == "engine"
@@ -178,7 +178,7 @@ defmodule Replicant.PostgresSubstrateTest do
         Path.join(@root, path)
       ])
 
-    Jason.decode!(json)
+    JSON.decode!(json)
   end
 
   defp with_reader(fun) do
@@ -186,7 +186,7 @@ defmodule Replicant.PostgresSubstrateTest do
     File.mkdir_p!(dir)
 
     try do
-      declaration = Jason.decode!(File.read!(Path.join(@root, ".github/postgres-lanes.json")))
+      declaration = JSON.decode!(File.read!(Path.join(@root, ".github/postgres-lanes.json")))
       reference = File.read!(Path.join(@root, ".github/postgres.ref"))
       fun.(declaration, reference, dir)
     after
@@ -198,7 +198,7 @@ defmodule Replicant.PostgresSubstrateTest do
     input = Path.join(dir, "lanes.json")
     ref = Path.join(dir, "postgres.ref")
     output = Path.join(dir, "output")
-    File.write!(input, Jason.encode!(declaration))
+    File.write!(input, JSON.encode!(declaration))
     File.write!(ref, reference)
     File.write!(output, "")
 

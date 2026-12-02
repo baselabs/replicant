@@ -17,7 +17,7 @@ defmodule Replicant.PublishWorkflowTest do
   @qualification Path.join(@repo_root, ".github/workflows/qualification.yml")
   @edit_gates Path.join(@repo_root, ".github/actions/edit-gates/action.yml")
   @edit_gates_ref "./.github/actions/edit-gates"
-  @example_audit "Mix.Tasks.Deps.Audit.run(~w(--path examples/replication_pipeline))"
+  @example_audit "loadpaths --no-deps-check + deps.audit --path examples/replication_pipeline"
   @checkout "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
   @beam "erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124"
   @artifact "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9"
@@ -1034,6 +1034,6 @@ defmodule Replicant.PublishWorkflowTest do
     """
 
     {json, 0} = System.cmd("ruby", ["-ryaml", "-rjson", "-e", parser, source])
-    Jason.decode!(json)
+    JSON.decode!(json)
   end
 end
