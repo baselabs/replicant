@@ -89,26 +89,36 @@ defmodule Replicant.Assembler.Streaming do
     limit = Keyword.fetch!(spill, :max_spill_bytes)
     remaining = limit - asm.spilled_total
 
-    with {:ok, handle} <- ensure_spill_open(asm, top, buf) do
-      case append_tail(handle, Enum.reverse(buf.changes), remaining) do
-        {:ok, wrote} ->
-          Telemetry.event([:replicant, :stream, :spilled], %{}, %{byte_size: wrote, change_count: 0})
-          {:ok, record_spill(asm, top, clear_spilled_tail(buf), handle, wrote)}
+    case ensure_spill_open(asm, top, buf) do
+      {:ok, handle} ->
+        write_spill_tail(asm, top, buf, handle, remaining)
 
-        {:exhausted, wrote, frame_size} ->
-          Telemetry.event([:replicant, :stream, :spill_exhausted], %{}, %{
-            byte_size: asm.spilled_total + wrote + frame_size,
-            reason: :spill_exhausted
-          })
+      {:error, error} ->
+        {:halt, error, asm}
+    end
+  end
 
-          asm = record_spill(asm, top, buf, handle, wrote)
-          {:halt, %Error{reason: :spill_exhausted}, asm}
+  defp write_spill_tail(asm, top, buf, handle, remaining) do
+    case append_tail(handle, Enum.reverse(buf.changes), remaining) do
+      {:ok, wrote} ->
+        Telemetry.event([:replicant, :stream, :spilled], %{}, %{
+          byte_size: wrote,
+          change_count: 0
+        })
 
-        {:error, error, wrote} ->
-          {:halt, error, record_spill(asm, top, buf, handle, wrote)}
-      end
-    else
-      {:error, error} -> {:halt, error, asm}
+        {:ok, record_spill(asm, top, clear_spilled_tail(buf), handle, wrote)}
+
+      {:exhausted, wrote, frame_size} ->
+        Telemetry.event([:replicant, :stream, :spill_exhausted], %{}, %{
+          byte_size: asm.spilled_total + wrote + frame_size,
+          reason: :spill_exhausted
+        })
+
+        asm = record_spill(asm, top, buf, handle, wrote)
+        {:halt, %Error{reason: :spill_exhausted}, asm}
+
+      {:error, error, wrote} ->
+        {:halt, error, record_spill(asm, top, buf, handle, wrote)}
     end
   end
 
@@ -134,7 +144,12 @@ defmodule Replicant.Assembler.Streaming do
 
   defp record_spill(asm, top, buf, handle, wrote) do
     buf = %{buf | spill: handle, spilled_bytes: buf.spilled_bytes + wrote}
-    %{asm | stream_txns: Map.put(asm.stream_txns, top, buf), spilled_total: asm.spilled_total + wrote}
+
+    %{
+      asm
+      | stream_txns: Map.put(asm.stream_txns, top, buf),
+        spilled_total: asm.spilled_total + wrote
+    }
   end
 
   defp append_tail(handle, tagged_changes, remaining) do

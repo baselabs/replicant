@@ -111,24 +111,26 @@ defmodule Replicant.AssemblerServer do
           )
       end
 
-    with :ok <- prepare_spill(asm) do
-      {:ok,
-       %{
-         slot_name: slot_name,
-         asm: asm,
-         halted: false,
-         conn_pid: nil,
-         flow_queue: nil,
-         batch_timer: nil,
-         window: snapshot_window,
-         floor_lsn: 0,
-         last_applied: 0,
-         deferred_deliver: nil,
-         deferred_open: nil,
-         deferred_drain: nil
-       }}
-    else
-      {:error, error} -> {:stop, error}
+    case prepare_spill(asm) do
+      :ok ->
+        {:ok,
+         %{
+           slot_name: slot_name,
+           asm: asm,
+           halted: false,
+           conn_pid: nil,
+           flow_queue: nil,
+           batch_timer: nil,
+           window: snapshot_window,
+           floor_lsn: 0,
+           last_applied: 0,
+           deferred_deliver: nil,
+           deferred_open: nil,
+           deferred_drain: nil
+         }}
+
+      {:error, error} ->
+        {:stop, error}
     end
   end
 
@@ -614,6 +616,7 @@ defmodule Replicant.AssemblerServer do
 
     asm = Assembler.reset_replication(halted_asm)
     Replicant.Supervisor.halt(state.slot_name, reason)
+
     {:noreply,
      %{
        state
