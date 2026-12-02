@@ -104,6 +104,7 @@ defmodule Replicant.BackpressureTest do
       )
 
     PG16.wait_until(fn -> connection_state(slot).step == :streaming end)
+
     PG16.wait_until(fn ->
       match?([[backend, _]] when is_integer(backend), slot_status(ctrl, slot))
     end)

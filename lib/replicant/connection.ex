@@ -779,7 +779,11 @@ defmodule Replicant.Connection do
     recovering? = state.flow.watchdog_recovery == :reconnecting
 
     {:ok, sql} =
-      QueryBuilder.slot_invalidation_status(state.slot_name, state.server_version_num, recovering?)
+      QueryBuilder.slot_invalidation_status(
+        state.slot_name,
+        state.server_version_num,
+        recovering?
+      )
 
     {:query, sql, %{state | step: :invalidation_check}}
   end
@@ -1901,6 +1905,9 @@ defmodule Replicant.Connection do
 
   # ---- connect matrix (spec §8): slot presence × checkpoint state × snapshot mode ----
 
+  defp missing_slot_reason(%{checkpoint_lsn: lsn}) when lsn > 0, do: :slot_missing_with_checkpoint
+  defp missing_slot_reason(_state), do: :slot_missing_after_timeout
+
   # Check invalidation before waiting for a holder, then apply the normal
   # checkpoint and snapshot rules once the slot is available.
   defp classify_and_begin(rows, held?, state) do
@@ -1919,13 +1926,8 @@ defmodule Replicant.Connection do
         :absent
         when state.checkpoint_lsn > 0 or state.flow.watchdog_recovery == :reconnecting ->
           # A live stream had this slot. Recreating it could skip retained WAL.
-          reason =
-            if state.checkpoint_lsn > 0,
-              do: :slot_missing_with_checkpoint,
-              else: :slot_missing_after_timeout
-
           Telemetry.event([:replicant, :connection, :slot_invalidated], %{}, %{reason: :data_gap})
-          Replicant.Supervisor.halt(state.slot_name, {:data_gap, reason})
+          Replicant.Supervisor.halt(state.slot_name, {:data_gap, missing_slot_reason(state)})
           {:disconnect, :data_gap}
 
         :absent ->

@@ -1480,6 +1480,7 @@ defmodule Replicant.ConnectionTest do
 
     test "the receive watchdog exempts exactly its own disconnect" do
       token = make_ref()
+
       flow = %{
         Replicant.FlowControl.new(10_000)
         | health_timer: {make_ref(), token},

@@ -206,7 +206,13 @@ defmodule Replicant.ReceiveWatchdogTest do
   defp provision(ctrl, slot) do
     Postgrex.query!(ctrl, "CREATE SCHEMA #{slot}", [])
     Postgrex.query!(ctrl, "CREATE TABLE #{slot}.source_rows (id int PRIMARY KEY, note text)", [])
-    Postgrex.query!(ctrl, "CREATE TABLE #{slot}.filtered_rows (id int PRIMARY KEY, note text)", [])
+
+    Postgrex.query!(
+      ctrl,
+      "CREATE TABLE #{slot}.filtered_rows (id int PRIMARY KEY, note text)",
+      []
+    )
+
     Postgrex.query!(ctrl, "CREATE TABLE #{slot}.sink_orders (id int PRIMARY KEY, note text)", [])
 
     Postgrex.query!(
