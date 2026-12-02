@@ -100,8 +100,8 @@ defmodule Replicant.StallDetectionTest do
         refute state(slot).flow.paused
         assert Replicant.FlowControl.queued_messages(state(slot).flow) > 0
 
-        assert_receive {:stalled, %{duration: duration, change_count: count}, %{slot_name: ^slot}},
-                       11_000
+        metadata = %{slot_name: slot}
+        assert_receive {:stalled, %{duration: duration, change_count: count}, ^metadata}, 11_000
 
         assert duration >= 5000
         assert count > 0

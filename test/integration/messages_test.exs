@@ -596,13 +596,6 @@ defmodule Replicant.MessagesTest do
     test "#{mode} failed batch flush leaves a standalone message unacknowledged after empty WAL",
          %{ctrl: ctrl, slot: slot, batch_mode: mode} do
       batch = [max_transactions: 100, max_delay_ms: 60_000]
-      Postgrex.query!(ctrl, "CREATE TABLE msg_unpublished (id int PRIMARY KEY)", [])
-
-      on_exit(fn ->
-        {:ok, cleanup} = Postgrex.start_link(PG16.pg_opts())
-        Postgrex.query!(cleanup, "DROP TABLE IF EXISTS msg_unpublished", [])
-        PG16.stop_conn(cleanup)
-      end)
 
       {sink, options, table, column} =
         case mode do
@@ -632,7 +625,20 @@ defmodule Replicant.MessagesTest do
         []
       )
 
-      Postgrex.query!(ctrl, "INSERT INTO msg_unpublished SELECT generate_series(1, 4000)", [])
+      Postgrex.query!(
+        ctrl,
+        "INSERT INTO msg_noise (v) SELECT md5(id::text) FROM generate_series(1, 20_000) id",
+        []
+      )
+
+      # Prove an empty streamed commit reached the connection before sending
+      # the standalone message that forces the failing flush.
+      connection = connection_pid(slot)
+
+      PG16.wait_until(fn ->
+        {_, %{state: {Replicant.Connection, state}}} = :sys.get_state(connection)
+        state.last_commit_lsn > pending_lsn
+      end)
 
       [[position]] =
         Postgrex.query!(
