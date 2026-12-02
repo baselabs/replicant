@@ -46,10 +46,20 @@ defmodule Replicant.Test.SilentProxy do
   end
 
   @impl true
-  def handle_info({:accepted, client}, %{upstream: {host, port}} = state) do
+  def handle_info({:accepted, client, <<_length::32, 1234::16, 5678::16>>}, %{held: held} = state)
+      when map_size(held) > 0 do
+    # Postgrex sends CancelRequest on a separate TCP connection before closing
+    # the old socket. It must disappear with the blackholed stream, or it
+    # releases the real slot before the replacement session can observe it.
+    :gen_tcp.close(client)
+    {:noreply, state}
+  end
+
+  def handle_info({:accepted, client, header}, %{upstream: {host, port}} = state) do
     {:ok, server} =
       :gen_tcp.connect(String.to_charlist(host), port, [:binary, active: false], 2_000)
 
+    :ok = :gen_tcp.send(server, header)
     :ok = :inet.setopts(client, active: :once)
     :ok = :inet.setopts(server, active: :once)
 
@@ -107,12 +117,21 @@ defmodule Replicant.Test.SilentProxy do
   defp accept(listener, owner) do
     case :gen_tcp.accept(listener) do
       {:ok, client} ->
-        :ok = :gen_tcp.controlling_process(client, owner)
-        send(owner, {:accepted, client})
+        handoff(client, owner)
         accept(listener, owner)
 
       {:error, :closed} ->
         :ok
+    end
+  end
+
+  defp handoff(client, owner) do
+    # Read the startup length and request code even if TCP splits the header.
+    with {:ok, header} <- :gen_tcp.recv(client, 8, 2_000),
+         :ok <- :gen_tcp.controlling_process(client, owner) do
+      send(owner, {:accepted, client, header})
+    else
+      {:error, _reason} -> :gen_tcp.close(client)
     end
   end
 end
