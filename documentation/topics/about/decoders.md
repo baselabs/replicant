@@ -29,3 +29,18 @@ pipeline as a destructive schema change.
 Replicant rejects options a decoder cannot express with
 `:decoder_capability_unsupported`. See [compatibility](compatibility.md) for
 server and plugin requirements.
+
+## Filter by replication origin
+
+Use `origin: :none` to stream locally originated changes, or `origin: :any`
+to stream changes from every origin. The source output plugin applies the
+filter. In pgoutput, it also applies to logical-decoding messages.
+
+| Decoder | `origin` omitted | `origin: :any` | `origin: :none` |
+|---|---|---|---|
+| `:pgoutput` | All origins | Uses the server default with no wire option. | Sends `origin 'none'` on [PostgreSQL 16 or later](compatibility.md). |
+| `:pglogical` | Local changes | Sends `"pglogical.forward_origins" 'all'`. | Sends `"pglogical.forward_origins" ''`. |
+
+Check [snapshot coverage](../delivery/snapshot-coverage.md#replication-origins)
+before seeding a local-only pipeline. Follow the [cutover steps](../../how-to/upgrade.md#change-the-replication-origin-mode)
+before changing the mode on an existing slot.

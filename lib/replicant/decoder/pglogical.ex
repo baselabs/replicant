@@ -40,13 +40,23 @@ defmodule Replicant.Decoder.Pglogical do
   def slot_plugin, do: "pglogical_output"
 
   @impl true
-  @spec capabilities() :: []
-  def capabilities, do: []
+  @spec capabilities() :: [Replicant.Decoder.Plugin.capability()]
+  def capabilities, do: [:origin]
 
   @impl true
   @spec start_options(keyword()) :: [{String.t(), String.t()}]
   def start_options(opts) do
     sets = Keyword.fetch!(opts, :replication_sets)
+
+    # Omission leaves the forward list empty and filters nonlocal transactions.
+    # See pglogical_output_plugin.c (pg_decode_startup, pg_decode_origin_filter):
+    # https://github.com/2ndQuadrant/pglogical/blob/9a0e182745885ad0152ea387988c95a483396a81/pglogical_output_plugin.c#L780-L805
+    origin_options =
+      case Keyword.get(opts, :origin) do
+        nil -> []
+        :any -> [{~s("pglogical.forward_origins"), "all"}]
+        :none -> [{~s("pglogical.forward_origins"), ""}]
+      end
 
     [
       {"startup_params_format", "1"},
@@ -56,7 +66,7 @@ defmodule Replicant.Decoder.Pglogical do
       # The dotted option name is a DOUBLE-QUOTED identifier in the walsender's option
       # grammar — exactly how pglogical's own worker spells it (pglogical.c).
       {"\"pglogical.replication_set_names\"", Enum.join(sets, ",")}
-    ]
+    ] ++ origin_options
   end
 
   @impl true

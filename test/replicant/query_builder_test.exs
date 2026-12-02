@@ -230,6 +230,45 @@ defmodule Replicant.QueryBuilderTest do
       assert a == b
     end
 
+    test "pgoutput origin options preserve default bytes and match the public builder" do
+      base = "START_REPLICATION SLOT s LOGICAL 0/2A "
+      options = "proto_version '2', streaming 'on', publication_names 'a,b', messages 'true'"
+
+      for {origin_opts, suffix} <- [
+            {[], ""},
+            {[origin: :any], ""},
+            {[origin: :none], ", origin 'none'"}
+          ] do
+        opts = [start_lsn: 42, streaming: true, messages: true] ++ origin_opts
+        plugin_options = PgOutput.start_options([publications: ["a", "b"]] ++ opts)
+        expected = base <> "(" <> options <> suffix <> ")"
+
+        assert {:ok, ^expected} =
+                 QueryBuilder.start_replication_for("s", "pgoutput", plugin_options, 42)
+
+        assert {:ok, ^expected} = QueryBuilder.start_replication("s", ["a", "b"], opts)
+      end
+    end
+
+    test "pglogical origin options preserve omission and use the quoted key for explicit modes" do
+      base =
+        "START_REPLICATION SLOT s LOGICAL 0/0 " <>
+          "(startup_params_format '1', min_proto_version '1', max_proto_version '1', " <>
+          ~s(proto_format 'native', "pglogical.replication_set_names" 'alpha,beta')
+
+      for {origin_opts, suffix} <- [
+            {[], ""},
+            {[origin: :any], ~s(, "pglogical.forward_origins" 'all')},
+            {[origin: :none], ~s(, "pglogical.forward_origins" '')}
+          ] do
+        options = Pglogical.start_options([replication_sets: ["alpha", "beta"]] ++ origin_opts)
+        expected = base <> suffix <> ")"
+
+        assert {:ok, ^expected} =
+                 QueryBuilder.start_replication_for("s", "pglogical_output", options, 0)
+      end
+    end
+
     test "pglogical renders the startup negotiation and replication-set list" do
       options = Pglogical.start_options(replication_sets: ["alpha", "beta"])
 

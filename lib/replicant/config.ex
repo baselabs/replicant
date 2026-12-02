@@ -40,6 +40,7 @@ defmodule Replicant.Config do
           checkpoint_store: keyword() | nil,
           failover: boolean(),
           messages: boolean(),
+          origin: :any | :none | nil,
           decoder: Replicant.Decoder.Plugin.decoder_atom()
         }
 
@@ -57,8 +58,9 @@ defmodule Replicant.Config do
   sink does not implement `handle_batch/1`), `:messages_unsupported` (`messages: true`
   is set but the sink does not implement `handle_message/2`). A `snapshot` value
   that is neither a boolean nor a `[mode: :incremental, ...]` keyword (or has
-  non-positive knobs) is `:config_invalid`. An invalid `decoder:` returns a
-  value-free `%Error{reason: :config_invalid, shape: "option=decoder"}`.
+  non-positive knobs) is `:config_invalid`. Invalid `decoder:` and `origin:`
+  values return a value-free `%Error{reason: :config_invalid}` whose shape names
+  the option (`"option=decoder"` or `"option=origin"`).
   """
   @spec validate(keyword()) ::
           {:ok, t()}
@@ -75,6 +77,7 @@ defmodule Replicant.Config do
   def validate(opts) when is_list(opts) do
     with {:ok, connection} <- fetch_connection(opts),
          {:ok, decoder} <- fetch_decoder(opts),
+         {:ok, origin} <- fetch_origin(opts),
          :ok <- reject_removed_options(opts),
          {:ok, table_set} <- fetch_table_set(opts, decoder),
          {:ok, checkpoint_store} <- fetch_checkpoint_store(opts),
@@ -87,7 +90,7 @@ defmodule Replicant.Config do
          {:ok, batch} <- fetch_batch(opts, checkpoint_store, max_inflight_lag),
          {:ok, streaming} <- fetch_streaming(opts, max_inflight_lag),
          {:ok, failover} <- fetch_failover(opts),
-         :ok <- validate_decoder_capabilities(decoder, streaming, messages, failover),
+         :ok <- validate_decoder_capabilities(decoder, streaming, messages, failover, origin),
          go_forward_only = Keyword.get(opts, :go_forward_only, false) == true,
          {:ok, snapshot} <- fetch_snapshot(opts),
          :ok <- validate_start_mode(go_forward_only, snapshot),
@@ -110,7 +113,8 @@ defmodule Replicant.Config do
          batch: batch,
          batch_delivery: batch_delivery,
          streaming: streaming,
-         messages: messages
+         messages: messages,
+         origin: origin
        }}
     end
   end
@@ -121,6 +125,14 @@ defmodule Replicant.Config do
     case Keyword.get(opts, :decoder, :pgoutput) do
       decoder when decoder in [:pgoutput, :pglogical] -> {:ok, decoder}
       _bad -> {:error, %Error{reason: :config_invalid, shape: "option=decoder"}}
+    end
+  end
+
+  defp fetch_origin(opts) do
+    case Keyword.fetch(opts, :origin) do
+      :error -> {:ok, nil}
+      {:ok, origin} when origin in [:any, :none] -> {:ok, origin}
+      {:ok, _bad} -> {:error, %Error{reason: :config_invalid, shape: "option=origin"}}
     end
   end
 
@@ -183,7 +195,7 @@ defmodule Replicant.Config do
   # `streaming:` (pgoutput proto-v2 in-progress streaming), `messages: true` on
   # pglogical (it registers no message callback), and `failover: true` (whose tested
   # surface is the pgoutput decoder).
-  defp validate_decoder_capabilities(decoder, streaming, messages, failover) do
+  defp validate_decoder_capabilities(decoder, streaming, messages, failover, origin) do
     plugin = DecoderPlugin.module_for(decoder)
     caps = plugin.capabilities()
 
@@ -198,8 +210,17 @@ defmodule Replicant.Config do
         {:error, :decoder_capability_unsupported}
 
       true ->
-        :ok
+        validate_origin_capability(origin, caps)
     end
+  end
+
+  @doc false
+  @spec validate_origin_capability(:any | :none | nil, [DecoderPlugin.capability()]) ::
+          :ok | {:error, :decoder_capability_unsupported}
+  def validate_origin_capability(nil, _caps), do: :ok
+
+  def validate_origin_capability(_origin, caps) do
+    if :origin in caps, do: :ok, else: {:error, :decoder_capability_unsupported}
   end
 
   @doc """

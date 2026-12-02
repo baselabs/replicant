@@ -66,6 +66,9 @@ updates = Enum.reduce(change.unchanged, change.record, &Map.put(&2, &1, nil))
 - Treat a halt as an operator decision. Diagnose it with the
   [recovery guide](documentation/how-to/recover.md) and restart only once the
   checkpoint and source agree.
+- Set `origin:` explicitly when stream origin matters. Check the
+  [decoder defaults](documentation/topics/about/decoders.md#filter-by-replication-origin)
+  and [snapshot coverage](documentation/topics/delivery/snapshot-coverage.md#replication-origins).
 
 ## Monitor intake and retained WAL
 

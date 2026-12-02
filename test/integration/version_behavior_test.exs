@@ -14,6 +14,7 @@ defmodule Replicant.Integration.VersionBehaviorTest do
   Observes the REAL code path (Config → Connection → QueryBuilder → PG), not a hand-rolled
   driver. Failover is proved created where PostgreSQL supports it (17–19) and structurally
   rejected where it does not (15, 16 → `{:config, :failover_unsupported}` halt).
+  PostgreSQL 15 also rejects pgoutput `origin: :none` with `{:config, :origin_unsupported}`.
   """
   use ExUnit.Case, async: false
 
@@ -30,11 +31,7 @@ defmodule Replicant.Integration.VersionBehaviorTest do
     slot = "repl_r05_ver_#{System.unique_integer([:positive])}"
     pub = "repl_r05_pub_#{System.unique_integer([:positive])}"
 
-    Postgrex.query!(ctrl, "CREATE TABLE IF NOT EXISTS r05_ver (id int PRIMARY KEY)", [])
-
-    Postgrex.query!(ctrl, "CREATE PUBLICATION #{pub} FOR TABLE r05_ver", [])
-
-    drop_slot(ctrl, slot)
+    table = "#{pub}_table"
 
     on_exit(fn ->
       try do
@@ -51,6 +48,7 @@ defmodule Replicant.Integration.VersionBehaviorTest do
           drop_slot(c, slot)
 
           Postgrex.query!(c, "DROP PUBLICATION IF EXISTS #{pub}", [])
+          Postgrex.query!(c, "DROP TABLE IF EXISTS #{table}", [])
         after
           PG16.stop_conn(c)
         end
@@ -58,6 +56,9 @@ defmodule Replicant.Integration.VersionBehaviorTest do
         PG16.stop_conn(ctrl)
       end
     end)
+
+    Postgrex.query!(ctrl, "CREATE TABLE #{table} (id int PRIMARY KEY)", [])
+    Postgrex.query!(ctrl, "CREATE PUBLICATION #{pub} FOR TABLE #{table}", [])
 
     %{ctrl: ctrl, slot: slot, pub: pub, version: server_version_num(ctrl)}
   end
@@ -171,6 +172,41 @@ defmodule Replicant.Integration.VersionBehaviorTest do
       # Query by slot_name only: PG<17 has no `failover` column (selecting it would itself error).
       assert slot_present?(ctrl, slot) == [],
              "a failover-unsupported halt must never create the slot"
+    end
+  end
+
+  test "pgoutput origin none on PG15 halts and terminates without creating a slot",
+       %{ctrl: ctrl, slot: slot, pub: pub, version: version} do
+    if version < 160_000 do
+      handler = {__MODULE__, :origin_unsupported, make_ref()}
+
+      :ok =
+        :telemetry.attach(
+          handler,
+          [:replicant, :pipeline, :halted],
+          fn _event, _measurements, meta, pid -> send(pid, {:halted, meta}) end,
+          self()
+        )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      {:ok, pid} =
+        Replicant.start_link(
+          connection: PG16.pg_opts(),
+          slot_name: slot,
+          publication: pub,
+          sink: RecordingSink,
+          go_forward_only: true,
+          origin: :none
+        )
+
+      ref = Process.monitor(pid)
+
+      assert_receive {:halted, %{kind: :config, reason: :origin_unsupported, slot_name: ^slot}},
+                     10_000
+
+      assert_receive {:DOWN, ^ref, :process, ^pid, _reason}, 10_000
+      assert slot_present?(ctrl, slot) == []
     end
   end
 

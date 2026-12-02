@@ -132,12 +132,13 @@ defmodule Replicant.Connection do
           messages: boolean(),
           # The decoder state rides ONE map field (the 31-flat-field BEAM boundary the
           # struct comment above documents): which plugin decoder, its per-connection
-          # cache, and the tables discovered from pglogical's replication sets.
+          # cache, origin mode, and the tables discovered from pglogical's replication sets.
           decoder: %{
             kind: Replicant.Decoder.Plugin.decoder_atom(),
             cache: Replicant.Decoder.Plugin.cache(),
             discovered: [{String.t(), String.t()}] | nil,
-            replication_sets: [String.t()] | nil
+            replication_sets: [String.t()] | nil,
+            origin: :any | :none | nil
           }
         }
 
@@ -146,7 +147,8 @@ defmodule Replicant.Connection do
     kind: :pgoutput,
     cache: nil,
     discovered: nil,
-    replication_sets: nil
+    replication_sets: nil,
+    origin: nil
   }
 
   defstruct [
@@ -246,7 +248,8 @@ defmodule Replicant.Connection do
          kind: Map.get(config, :decoder, :pgoutput),
          cache: DecoderPlugin.module_for(Map.get(config, :decoder, :pgoutput)).init_cache([]),
          discovered: nil,
-         replication_sets: Map.get(config, :replication_sets)
+         replication_sets: Map.get(config, :replication_sets),
+         origin: Map.get(config, :origin)
        }
      }}
   end
@@ -303,7 +306,7 @@ defmodule Replicant.Connection do
 
   # Only an explicit option rejection on the pipeline's own slot is terminal.
   defp probe_slot_options(db, state) do
-    options = PglogicalDecoder.start_options(replication_sets: decoder_sets(state))
+    options = decoder_start_options(state, PglogicalDecoder)
 
     case QueryBuilder.decoder_option_probe(state.slot_name, probe_options(options)) do
       {:ok, probe_sql} ->
@@ -460,7 +463,7 @@ defmodule Replicant.Connection do
         %Postgrex.Error{postgres: %{code: :syntax_error}},
         %{step: :recovery_check} = state
       ) do
-    halt_server_version_unsupported(state)
+    halt_unsupported_source(state, :server_version_unsupported)
   end
 
   def handle_result(
@@ -487,10 +490,13 @@ defmodule Replicant.Connection do
 
     cond do
       not Replicant.supported_server_version?(version) ->
-        halt_server_version_unsupported(state)
+        halt_unsupported_source(state, :server_version_unsupported)
 
       state.failover and version < 170_000 ->
-        halt_failover_unsupported(state)
+        halt_unsupported_source(state, :failover_unsupported)
+
+      version < 160_000 and {decoder_kind(state), decoder_origin(state)} == {:pgoutput, :none} ->
+        halt_unsupported_source(state, :origin_unsupported)
 
       true ->
         case plugin_connect_probe(state) do
@@ -515,7 +521,7 @@ defmodule Replicant.Connection do
   # means a publication/replication set is absent (silent data loss if we proceeded to
   # START_REPLICATION), and a strict superset (extra rows) is a defensive never-proceed.
   # Either inequality is a PERMANENT config fault → halt and STAY IDLE (mirrors
-  # halt_failover_unsupported: a disconnect would let auto_reconnect spin the connect
+  # halt_unsupported_source: a disconnect would let auto_reconnect spin the connect
   # chain on the unchangeable fault until the async teardown lands). Telemetry is
   # VALUE-FREE (Rule 1): the reason carries no name.
 
@@ -742,7 +748,7 @@ defmodule Replicant.Connection do
   # The probe's option list per decoder. pglogical probes with `proto_format 'json'`
   # instead of the stream's `native`: the probe's job is to prove the installed build
   # PARSES our option names/values (startup_params_format, min/max_proto_version,
-  # pglogical.replication_set_names — all processed identically in either format),
+  # pglogical.replication_set_names, pglogical.forward_origins),
   # while json output is TEXTUAL, so the SQL peek never hits the binary-output
   # feature_not_supported refusal that a native peek on a slot with pending WAL
   # always raises (OBSERVED live — it falsely halted every pglogical resume).
@@ -762,6 +768,7 @@ defmodule Replicant.Connection do
 
   # Struct-field accessors (one stable map shape for the type checker).
   defp decoder_kind(%{decoder: d}), do: d.kind
+  defp decoder_origin(%{decoder: d}), do: Map.get(d, :origin)
   defp decoder_cache(%{decoder: d}), do: d.cache
   defp decoder_discovered(%{decoder: d}), do: d.discovered
 
@@ -1370,32 +1377,17 @@ defmodule Replicant.Connection do
     {:noreply, state}
   end
 
-  # An unsupported server cannot proceed to publication or slot lookup.
-  defp halt_server_version_unsupported(state) do
-    Telemetry.event([:replicant, :connection, :slot_invalidated], %{}, %{
-      reason: :server_version_unsupported
-    })
-
-    Replicant.Supervisor.halt(state.slot_name, {:config, :server_version_unsupported})
-    {:noreply, state}
-  end
-
-  # `failover: true` against a PG < 17 server (which rejects the FAILOVER slot option). A
-  # PERMANENT config fault — the version never changes across a reconnect — so halt and STAY
-  # IDLE (do NOT disconnect), mirroring halt_store_permanent: a disconnect would let
-  # auto_reconnect re-run the connect chain and re-halt in a spin until the async teardown lands.
-  defp halt_failover_unsupported(state) do
-    Telemetry.event([:replicant, :connection, :slot_invalidated], %{}, %{
-      reason: :failover_unsupported
-    })
-
-    Replicant.Supervisor.halt(state.slot_name, {:config, :failover_unsupported})
+  # Refuse an incompatible source before publication or slot lookup. Stay idle until
+  # async teardown so auto_reconnect cannot repeatedly emit the same halt.
+  defp halt_unsupported_source(state, reason) do
+    Telemetry.event([:replicant, :connection, :slot_invalidated], %{}, %{reason: reason})
+    Replicant.Supervisor.halt(state.slot_name, {:config, reason})
     {:noreply, state}
   end
 
   # A PERMANENT config fault — a configured publication is absent on the server (or the set is
   # otherwise non-equal). The publications won't appear across a reconnect, so halt and STAY IDLE
-  # (do NOT disconnect), mirroring halt_failover_unsupported: a disconnect would let auto_reconnect
+  # (do NOT disconnect), mirroring halt_unsupported_source: a disconnect would let auto_reconnect
   # re-run the connect chain and re-halt in a spin until the async teardown lands.
   defp halt_publication_missing(state) do
     Telemetry.event([:replicant, :connection, :slot_invalidated], %{}, %{
@@ -1798,16 +1790,18 @@ defmodule Replicant.Connection do
   # by test).
   defp start_replication_sql(state, start_lsn) do
     plugin = DecoderPlugin.module_for(decoder_kind(state))
-
-    options =
-      plugin.start_options(
-        publications: state.publication || [],
-        streaming: streaming?(state),
-        messages: state.messages,
-        replication_sets: decoder_sets(state) || []
-      )
-
+    options = decoder_start_options(state, plugin)
     QueryBuilder.start_replication_for(state.slot_name, plugin.slot_plugin(), options, start_lsn)
+  end
+
+  defp decoder_start_options(state, plugin) do
+    plugin.start_options(
+      publications: state.publication || [],
+      streaming: streaming?(state),
+      messages: state.messages,
+      replication_sets: decoder_sets(state) || [],
+      origin: decoder_origin(state)
+    )
   end
 
   # The window epoch this (re)connect adopts: bumped once per incremental (re)connect so a fresh

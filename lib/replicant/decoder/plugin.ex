@@ -32,12 +32,15 @@ defmodule Replicant.Decoder.Plugin do
   @typedoc "The decoder-selection atoms accepted by `Replicant.start_link/1`'s `decoder:` option."
   @type decoder_atom :: :pgoutput | :pglogical
 
+  @typedoc "Optional stream features that a decoder can express through its output plugin."
+  @type capability :: :streaming | :messages | :origin
+
   @typedoc "The per-connection decoder cache threaded through `decode/3` by the Connection."
   @type cache :: term()
 
   @callback slot_plugin() :: String.t()
 
-  @callback capabilities() :: [:streaming | :messages]
+  @callback capabilities() :: [capability()]
 
   @doc """
   The ordered `START_REPLICATION` plugin options. Every VALUE that carries a name was

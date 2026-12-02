@@ -24,7 +24,7 @@ defmodule Replicant.Telemetry do
   | `[:replicant, :connection, :stalled]` | Queued work has made no progress for at least five seconds. A warning and event repeat every five seconds until progress resumes. | `byte_size`, `change_count`, `duration` (milliseconds without a completed frame) | `slot_name` |
   | `[:replicant, :buffer, :exhausted]` | Retained payload exceeds the available buffer budget. | `byte_size` | `slot_name`, `reason: :buffer_limit_exceeded` |
   | `[:replicant, :connection, :slot_active]` | Replication starts, or the incremental snapshot starts streaming. | None | None |
-  | `[:replicant, :connection, :slot_invalidated]` | Source checks or slot state prevent replication. | None | `reason` (`:failover_unsupported`, `:publication_missing`, invalidation class) |
+  | `[:replicant, :connection, :slot_invalidated]` | Source checks or slot state prevent replication. | None | `reason` (`:failover_unsupported`, `:origin_unsupported`, `:publication_missing`, invalidation class) |
   | `[:replicant, :connection, :session_identity_rejected]` | The sink rejects the replication-session identity. | None | `reason: :session_identity_rejected` |
   | `[:replicant, :connection, :command_error_halt]` | The pre-frame replication command exhausts its retry budget. | None | `attempt`, `max_retries`, `slot_name` |
   | `[:replicant, :checkpoint, :advanced]` | The connection advances the acknowledgment. | None | `commit_lsn` (`kind: :idle` on the idle-advance path) |

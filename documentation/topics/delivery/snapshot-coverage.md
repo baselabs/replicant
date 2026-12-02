@@ -38,6 +38,14 @@ Use `go_forward_only: true` to start with changes from a new slot's consistent
 point. Resume an existing pipeline against its durable checkpoint. The snapshot
 options and go-forward intent are mutually exclusive.
 
+## Replication origins
+
+Either snapshot mode works with either `origin:` setting. Exported and
+incremental snapshots seed the current table state, which can include rows
+written by a replication origin. With `origin: :none`, the filter applies only
+to the change stream. PostgreSQL documents the same limit for a subscription
+with [`copy_data = true` and `origin = NONE`](https://www.postgresql.org/docs/16/sql-createsubscription.html#SQL-CREATESUBSCRIPTION-NOTES).
+
 ## Published columns and rows
 
 Both snapshot paths select the stream's projection in physical column order.

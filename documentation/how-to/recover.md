@@ -28,13 +28,18 @@ from its durable checkpoint. A permanent halt requires an explicit restart.
 | `:decode_failure` | Malformed input reaches the decoder or caster. | Check the WAL and source plugin. Keep payloads out of diagnostics. |
 | `:decoder_protocol_unsupported` or `:decoder_option_unsupported` | The installed plugin rejects the required protocol or startup options. | Install a [compatible build](../topics/about/compatibility.md). |
 | `:decoder_table_missing` | A discovered pglogical replication-set table is absent. | Restore the table or correct the set. |
-| `:server_version_unsupported` or `:failover_unsupported` | The source version cannot support the requested pipeline. | Check [compatibility](../topics/about/compatibility.md). |
+| `:server_version_unsupported`, `:failover_unsupported`, or `:origin_unsupported` | The source version cannot support the requested pipeline. | Check [compatibility](../topics/about/compatibility.md). |
 | `:slot_synced_unpromoted` | A synced failover slot belongs to an unpromoted standby. | Wait for promotion or connect to the primary. |
 
 If the slot no longer covers the durable checkpoint, verify what the sink
 misses before starting a replacement. A current-state mirror can use a fresh
 snapshot. Preserve or reconstruct missing append-log history from retained
 records before moving its checkpoint.
+
+If the recovery changes `origin:`, stop the pipeline and reconcile coverage
+or reseed before resuming. Widening from `:none` to `:any` cannot replay
+changes the slot has already acknowledged past. Follow the
+[origin mode cutover steps](upgrade.md#change-the-replication-origin-mode).
 
 ## Understand the retry budgets
 

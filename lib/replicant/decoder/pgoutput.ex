@@ -18,8 +18,8 @@ defmodule Replicant.Decoder.PgOutput do
   def slot_plugin, do: "pgoutput"
 
   @impl true
-  @spec capabilities() :: [:streaming | :messages]
-  def capabilities, do: [:streaming, :messages]
+  @spec capabilities() :: [Replicant.Decoder.Plugin.capability()]
+  def capabilities, do: [:streaming, :messages, :origin]
 
   @impl true
   @spec start_options(keyword()) :: [{String.t(), String.t()}]
@@ -33,9 +33,12 @@ defmodule Replicant.Decoder.PgOutput do
 
     base = proto ++ [{"publication_names", Enum.join(publications, ",")}]
 
-    if Keyword.get(opts, :messages),
-      do: base ++ [{"messages", "true"}],
-      else: base
+    options = if Keyword.get(opts, :messages), do: base ++ [{"messages", "true"}], else: base
+
+    # Omission forwards every origin on all supported majors, including PG15.
+    if Keyword.get(opts, :origin) == :none,
+      do: options ++ [{"origin", "none"}],
+      else: options
   end
 
   @impl true

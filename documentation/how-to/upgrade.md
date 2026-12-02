@@ -46,3 +46,15 @@ independently retained records before advancing the checkpoint. See
 [ADR-0010](../../docs/adr/0010-postgresql-server-support.md) for the support
 decision and [snapshot coverage](../topics/delivery/snapshot-coverage.md) for
 backfill behavior.
+
+## Change the replication origin mode
+
+1. Stop the pipeline and record the sink's durable checkpoint and the slot's
+   confirmed flush LSN. Compare the [old and new modes](../topics/about/decoders.md#filter-by-replication-origin).
+2. Reconcile the sink against the intended coverage before resuming, or reseed
+   a state mirror if reconciliation requires a fresh snapshot. Widening from
+   `:none` to `:any` cannot recover changes the source already filtered and the
+   pipeline acknowledged. Restore missing append-log history from retained records.
+3. Restart with the new mode after verifying that the sink and source agree at
+   the cutover. Check [snapshot coverage](../topics/delivery/snapshot-coverage.md#replication-origins)
+   before using a reseed for local-only delivery.

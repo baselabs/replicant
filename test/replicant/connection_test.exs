@@ -13,7 +13,7 @@ end
 defmodule Replicant.ConnectionTest do
   use ExUnit.Case, async: false
 
-  alias Replicant.Connection
+  alias Replicant.{Connection, QueryBuilder}
   alias Replicant.Decoder.Messages.Begin
   alias Replicant.Decoder.Messages.{Commit, StreamAbort, StreamCommit, StreamStart}
   alias Replicant.Decoder.Pglogical
@@ -723,7 +723,7 @@ defmodule Replicant.ConnectionTest do
 
       # CRITICAL safety property (A3): {:noreply, state} — STAY IDLE, NOT {:disconnect, _}.
       # A disconnect would let auto_reconnect re-run the connect chain and spin on the permanent
-      # config fault until the async teardown lands (mirrors halt_failover_unsupported).
+      # config fault until the async teardown lands (mirrors halt_unsupported_source).
       assert {:noreply, _new_state} =
                Connection.handle_result(result, state(step: :publication_check))
 
@@ -1887,6 +1887,44 @@ defmodule Replicant.ConnectionTest do
       :telemetry.detach({__MODULE__, :failover_unsup})
     end
 
+    test "pgoutput origin none on PG15 halts before the publication lookup" do
+      handler = {__MODULE__, :origin_unsupported, make_ref()}
+
+      :ok =
+        :telemetry.attach_many(
+          handler,
+          [[:replicant, :connection, :slot_invalidated], [:replicant, :pipeline, :halted]],
+          fn event, _measurements, metadata, pid -> send(pid, {event, metadata}) end,
+          self()
+        )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      st = state(step: :recovery_check)
+      st = %{st | decoder: Map.put(st.decoder, :origin, :none)}
+      result = [%Postgrex.Result{rows: [["f", "150014", "60000"]]}]
+
+      assert {:noreply, %{step: :recovery_check, server_version_num: 150_014}} =
+               Connection.handle_result(result, st)
+
+      assert_received {[:replicant, :connection, :slot_invalidated],
+                       %{reason: :origin_unsupported}}
+
+      assert_received {[:replicant, :pipeline, :halted],
+                       %{kind: :config, reason: :origin_unsupported, slot_name: "conn_test"}}
+    end
+
+    test "pgoutput origin any on PG15 and origin none on PG16 proceed to publication lookup" do
+      for {version, mode} <- [{"150014", :any}, {"160000", :none}] do
+        st = state(step: :recovery_check)
+        st = %{st | decoder: Map.put(st.decoder, :origin, mode)}
+        result = [%Postgrex.Result{rows: [["f", version, "60000"]]}]
+
+        assert {:query, sql, %{step: :publication_check}} = Connection.handle_result(result, st)
+        assert sql =~ "pg_publication"
+      end
+    end
+
     test "failover on PG17 proceeds to the publication-existence check (before invalidation)" do
       result = [%Postgrex.Result{rows: [[false, 170_010, 60_000]]}]
       st = state(step: :recovery_check, failover: true)
@@ -2358,6 +2396,25 @@ defmodule Replicant.ConnectionTest do
   # :decoder_option_unsupported before streaming a frame). Red proof: flip the
   # swap out (return options unchanged) and the pglogical row below fails.
   describe "probe_options/1 (pglogical option pre-flight)" do
+    test "pglogical probe renders the dotted origin key as text and preserves default bytes" do
+      base =
+        "SELECT count(*) FROM pg_logical_slot_peek_changes('s', NULL, 1, " <>
+          "'startup_params_format', '1', 'min_proto_version', '1', 'max_proto_version', '1', " <>
+          "'proto_format', 'json', 'pglogical.replication_set_names', 'default'"
+
+      for {origin_opts, suffix} <- [
+            {[], ""},
+            {[origin: :any], ", 'pglogical.forward_origins', 'all'"},
+            {[origin: :none], ", 'pglogical.forward_origins', ''"}
+          ] do
+        options = Pglogical.start_options([replication_sets: ["default"]] ++ origin_opts)
+        expected = base <> suffix <> ")"
+
+        assert {:ok, ^expected} =
+                 QueryBuilder.decoder_option_probe("s", Connection.probe_options(options))
+      end
+    end
+
     test "pglogical probes with textual json output; every other option rides unchanged" do
       assert Connection.probe_options([
                {"startup_params_format", "1"},

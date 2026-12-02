@@ -13,6 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Add `origin: :any | :none` to select all origins or only locally originated
+  changes in pgoutput and pglogical streams. Omitting `origin:` preserves the
+  existing decoder defaults. Pgoutput requires PostgreSQL 16 or later for
+  `origin: :none`.
+
 ## [3.0.0] - 2026-12-02
 
 ### Added

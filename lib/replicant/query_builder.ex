@@ -12,6 +12,7 @@ defmodule Replicant.QueryBuilder do
   (no bind parameters), so validated interpolation is the gate.
   """
 
+  alias Replicant.Decoder.PgOutput
   alias Replicant.Identifier
 
   @pgoutput "pgoutput"
@@ -37,30 +38,16 @@ defmodule Replicant.QueryBuilder do
   `opts[:messages]`, when truthy, adds `messages 'true'` (spec §6, A2). Absent or falsy (the
   default) emits the byte-for-byte v1 command. An `opts[:start_lsn]` that is not a
   non-negative integer returns `{:error, :invalid_start_lsn}` (1.3.0) — a tagged error
-  like every other builder failure, never a raise.
+  like every other builder failure, never a raise. `opts[:origin]` accepts `:none`
+  to add `origin 'none'` for PostgreSQL 16 or later. `:any` uses PostgreSQL's
+  default and emits no origin option.
   """
   @spec start_replication(String.t(), [String.t()], keyword()) ::
           {:ok, String.t()} | {:error, :invalid_identifier} | {:error, :invalid_start_lsn}
   def start_replication(slot_name, publications, opts \\ []) when is_list(publications) do
-    with :ok <- Identifier.validate(slot_name),
-         :ok <- validate_all(publications),
-         :ok <- validate_start_lsn(Keyword.get(opts, :start_lsn, 0)) do
-      start_lsn = Keyword.get(opts, :start_lsn, 0)
-      lsn_literal = Replicant.lsn_to_string(start_lsn)
-
-      proto =
-        if Keyword.get(opts, :streaming),
-          do: "proto_version '2', streaming 'on'",
-          else: "proto_version '1'"
-
-      pub_list = Enum.join(publications, ",")
-
-      options =
-        if Keyword.get(opts, :messages),
-          do: "#{proto}, publication_names '#{pub_list}', messages 'true'",
-          else: "#{proto}, publication_names '#{pub_list}'"
-
-      {:ok, "START_REPLICATION SLOT #{slot_name} LOGICAL #{lsn_literal} (#{options})"}
+    with :ok <- validate_all(publications) do
+      options = PgOutput.start_options(Keyword.put(opts, :publications, publications))
+      start_replication_for(slot_name, @pgoutput, options, Keyword.get(opts, :start_lsn, 0))
     end
   end
 

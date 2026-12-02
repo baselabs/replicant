@@ -100,6 +100,7 @@ defmodule Replicant do
   | `:replication_sets` | Required for pglogical | One validated replication-set name or a nonempty list. |
   | `:sink` | Required | Module implementing the applicable `Replicant.Sink` callbacks. |
   | `:decoder` | `:pgoutput` | Selects `:pgoutput` or `:pglogical`. |
+  | `:origin` | Decoder default | `:any` streams changes from every origin. `:none` streams locally originated changes. See [source decoders](decoders.md#filter-by-replication-origin) for defaults and source requirements. |
   | `:go_forward_only` | `false` | Explicitly start a fresh state mirror with future changes. Mutually exclusive with a snapshot. |
   | `:snapshot` | `false` | `true` takes a point-in-time snapshot. `[mode: :incremental, chunk_rows: 1000, max_pending_chunks: 4]` enables resumable backfill. |
   | `:checkpoint_store` | Off | Enables library-owned checkpoints. Supply `:connection`. Optional settings are `:table` (`replicant_checkpoints`), `:progress_table` (`replicant_snapshot_progress`), `:max_retries` (5), `:retry_backoff_ms` (1000) and `:batch`. |

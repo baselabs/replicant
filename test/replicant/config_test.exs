@@ -821,6 +821,63 @@ defmodule Replicant.ConfigTest do
     end
   end
 
+  describe "validate/1 origin filtering" do
+    test "preserves omission and both explicit atoms for each supported decoder" do
+      pgoutput = base_opts()
+
+      pglogical =
+        Keyword.delete(pgoutput, :publication) ++
+          [decoder: :pglogical, replication_sets: "alpha"]
+
+      for opts <- [pgoutput, pglogical] do
+        assert {:ok, %{origin: nil}} = Config.validate(opts)
+
+        for mode <- [:any, :none] do
+          assert {:ok, %{origin: ^mode}} = Config.validate([{:origin, mode} | opts])
+        end
+      end
+    end
+
+    test "refuses every other origin shape and names only the option" do
+      for bad <- [:remote, "none", 0, nil] do
+        opts = [{:origin, bad} | base_opts()]
+
+        assert {:error, %Error{reason: :config_invalid, shape: "option=origin"} = error} =
+                 Config.validate(opts)
+
+        assert {:error, ^error} = Replicant.start_link(opts)
+
+        assert Exception.message(error) ==
+                 "replicant error reason=config_invalid shape=option=origin"
+      end
+    end
+
+    test "refuses either explicit mode when the decoder lacks origin support" do
+      assert Config.validate_origin_capability(nil, []) == :ok
+
+      for mode <- [:any, :none] do
+        assert Config.validate_origin_capability(mode, [:streaming, :messages]) ==
+                 {:error, :decoder_capability_unsupported}
+
+        assert Config.validate_origin_capability(mode, [:origin]) == :ok
+      end
+    end
+
+    test "allows both origin modes with exported and incremental snapshots" do
+      for origin <- [:any, :none] do
+        assert {:ok, %{snapshot: true, origin: ^origin}} =
+                 Config.validate(
+                   @base ++ [sink: SnapshotCapableEmpty, snapshot: true, origin: origin]
+                 )
+
+        assert {:ok, %{snapshot: [mode: :incremental] ++ _, origin: ^origin}} =
+                 Config.validate(
+                   @base ++ [sink: IncCfgSink, snapshot: [mode: :incremental], origin: origin]
+                 )
+      end
+    end
+  end
+
   # ADR-0009 — decoder selection, per-decoder table-set keys, and start-time capability
   # refusals. The default path (decoder absent) is byte-identical to 1.3.0.
   describe "validate/1 decoder selection" do
