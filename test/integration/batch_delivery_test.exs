@@ -6,7 +6,39 @@ defmodule Replicant.BatchDeliveryTest do
   use ExUnit.Case, async: false
   @moduletag :integration
 
-  alias Replicant.Test.PG16
+  alias Replicant.Test.{LedgerBatchSink, PG16}
+
+  defmodule AppendBatchSink do
+    @moduledoc false
+    @behaviour Replicant.Sink
+
+    @impl true
+    defdelegate checkpoint(), to: LedgerBatchSink
+
+    @impl true
+    defdelegate handle_batch(transactions), to: LedgerBatchSink
+
+    @impl true
+    def sink_kind, do: :append_log
+
+    @impl true
+    def handle_message(_message, %{lsn: lsn}) do
+      send(:persistent_term.get(__MODULE__), {:message_waiting, self(), lsn})
+
+      receive do
+        {:persist_message, ^lsn} ->
+          Postgrex.query!(
+            Replicant.Test.BatchDeliveryConn,
+            "UPDATE bd_sink_cp SET lsn = $1 WHERE id = 1",
+            [lsn]
+          )
+
+          :ok
+      after
+        15_000 -> {:error, :message_barrier_timeout}
+      end
+    end
+  end
 
   setup do
     {:ok, ctrl} =
@@ -105,7 +137,52 @@ defmodule Replicant.BatchDeliveryTest do
     end
   end
 
-  defp start_pipeline(slot, batch) do
+  test "a filtered streamed commit does not advance an append slot past its delivered batch",
+       %{ctrl: ctrl, slot: slot} do
+    if PG16.enabled?() do
+      :persistent_term.put(AppendBatchSink, self())
+
+      on_exit(fn ->
+        Replicant.stop(slot)
+        :persistent_term.erase(AppendBatchSink)
+        {:ok, cleanup} = Postgrex.start_link(PG16.pg_opts())
+        Postgrex.query!(cleanup, "ALTER ROLE CURRENT_USER RESET logical_decoding_work_mem", [])
+        Postgrex.query!(cleanup, "DROP TABLE IF EXISTS bd_noise", [])
+        GenServer.stop(cleanup)
+      end)
+
+      Postgrex.query!(ctrl, "CREATE TABLE bd_noise (id int PRIMARY KEY)", [])
+      Postgrex.query!(ctrl, "ALTER ROLE CURRENT_USER SET logical_decoding_work_mem = '64kB'", [])
+
+      start_pipeline(slot, [max_transactions: 100, max_delay_ms: 60_000],
+        sink: AppendBatchSink,
+        streaming: [max_concurrent_txns: 64],
+        messages: true
+      )
+
+      insert(ctrl, 1)
+      Postgrex.query!(ctrl, "INSERT INTO bd_noise SELECT generate_series(1, 20_000)", [])
+      Postgrex.query!(ctrl, "SELECT pg_logical_emit_message(false, 'boundary', 'flush')", [])
+
+      assert_receive {:message_waiting, assembler, message_lsn}, 15_000
+
+      try do
+        assert order_ids(ctrl) == MapSet.new([1])
+        assert calls_count(ctrl) == 1
+        durable_lsn = cp_lsn(ctrl)
+        assert durable_lsn < message_lsn
+        PG16.wait_until(fn -> confirmed_flush(ctrl, slot) >= durable_lsn end)
+        assert confirmed_flush(ctrl, slot) == durable_lsn
+      after
+        send(assembler, {:persist_message, message_lsn})
+      end
+
+      PG16.wait_until(fn -> confirmed_flush(ctrl, slot) == message_lsn end)
+      assert cp_lsn(ctrl) == message_lsn
+    end
+  end
+
+  defp start_pipeline(slot, batch, opts \\ []) do
     ref = make_ref()
     test_pid = self()
 
@@ -118,15 +195,17 @@ defmodule Replicant.BatchDeliveryTest do
 
     {:ok, _} =
       Replicant.start_link(
-        connection: PG16.pg_opts(),
-        slot_name: slot,
-        publication: "bd_pub",
-        sink: Replicant.Test.LedgerBatchSink,
-        batch_delivery: batch,
-        # LedgerBatchSink is a :state_mirror sink; on a fresh slot its checkpoint is empty, so the
-        # Plan-2 start guard requires go_forward_only (matches crash_injection_test.exs:529). On the
-        # post-fault restart the checkpoint is non-empty (batch 1 durable) — the flag is then a no-op.
-        go_forward_only: true
+        Keyword.merge(
+          [
+            connection: PG16.pg_opts(),
+            slot_name: slot,
+            publication: "bd_pub",
+            sink: LedgerBatchSink,
+            batch_delivery: batch,
+            go_forward_only: true
+          ],
+          opts
+        )
       )
 
     receive do
@@ -178,6 +257,18 @@ defmodule Replicant.BatchDeliveryTest do
       {:ok, %Postgrex.Result{rows: []}} -> nil
       {:error, %Postgrex.Error{postgres: %{code: :undefined_table}}} -> nil
     end
+  end
+
+  defp confirmed_flush(c, slot) do
+    %Postgrex.Result{rows: [[position]]} =
+      Postgrex.query!(
+        c,
+        "SELECT confirmed_flush_lsn::text FROM pg_replication_slots WHERE slot_name = $1",
+        [slot]
+      )
+
+    {:ok, lsn} = Replicant.lsn_from_string(position)
+    lsn
   end
 
   defp connection_pid(slot) do

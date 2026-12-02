@@ -1339,6 +1339,11 @@ defmodule Replicant.AssemblerTest do
       def handle_transaction(txn), do: {:ok, txn.commit_lsn}
     end
 
+    defmodule AppendStreamSink do
+      defdelegate handle_transaction(txn), to: StreamDeliverSink
+      def sink_kind, do: :append_log
+    end
+
     defp deliver_streamed(sink, xid) do
       asm = %{Replicant.Assembler.new(sink, max_concurrent_txns: 64) | stream_floor: 0}
       asm = with_relation(asm, 1)
@@ -1613,6 +1618,45 @@ defmodule Replicant.AssemblerTest do
       assert folded.pending_lsn == 1000
       # the empty txn is NOT counted as a delivered txn and delivered nothing.
       assert folded.batch_count == 1
+      refute_received {:delivered, _}
+    end
+
+    test "a filtered StreamCommit preserves the delivered append frontier in checkpoint-store batching" do
+      asm =
+        Assembler.new(AppendStreamSink,
+          mode: :lib,
+          checkpoint_writer: fn lsn ->
+            send(self(), {:checkpoint, lsn})
+            :ok
+          end,
+          batch: [max_transactions: 100, max_delay_ms: 1000, max_span: 1_000_000]
+        )
+        |> with_relation(1)
+
+      {:ok, asm} = Assembler.handle_message(asm, %StreamStart{xid: 100, first_segment: true})
+
+      {:ok, asm} =
+        Assembler.handle_message(asm, %Insert{xid: 100, relation_id: 1, tuple_data: {"5"}})
+
+      {:ok, asm} = Assembler.handle_message(asm, %StreamStop{})
+
+      assert {:buffered, asm} =
+               Assembler.handle_message(asm, %StreamCommit{xid: 100, commit_lsn: 900})
+
+      assert_received {:delivered, %Transaction{commit_lsn: 900}}
+      refute_received {:checkpoint, _}
+
+      {:ok, asm} = Assembler.handle_message(asm, %StreamStart{xid: 200, first_segment: true})
+      {:ok, asm} = Assembler.handle_message(asm, %StreamStop{})
+
+      asm =
+        case Assembler.handle_message(asm, %StreamCommit{xid: 200, commit_lsn: 1000}) do
+          {:buffered, asm} -> asm
+          {:skipped_empty, 1000, asm} -> asm
+        end
+
+      assert {:ok, 900, _asm} = Assembler.flush_batch(asm, :max_delay_ms)
+      assert_received {:checkpoint, 900}
       refute_received {:delivered, _}
     end
 
