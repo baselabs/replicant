@@ -634,7 +634,29 @@ defmodule Replicant.AssemblerServer do
     do_flush(%{state | batch_timer: nil}, :max_delay_ms)
   end
 
+  def handle_info({:EXIT, _pid, :normal}, state), do: {:noreply, state}
+
+  def handle_info({:EXIT, _pid, reason}, state) do
+    # Spill enables exit trapping for cleanup. Preserve linked failure
+    # semantics and keep queued replication data out of process diagnostics.
+    Process.flag(:sensitive, true)
+    {:stop, reason, state}
+  end
+
   def handle_info(_other, state), do: {:noreply, state}
+
+  @impl true
+  def format_status(%{message: {:EXIT, _, _}, state: %{slot_name: slot_name}} = status) do
+    %{
+      status
+      | state: %{slot_name: slot_name},
+        message: :linked_process_exit,
+        reason: :linked_process_exit,
+        log: []
+    }
+  end
+
+  def format_status(status), do: status
 
   @impl true
   def terminate(_reason, state) do
