@@ -2235,6 +2235,9 @@ defmodule Replicant.AssemblerTest do
   end
 
   describe "spill × sink-owned batch (spec §5/§6) — spill-file ownership migrates into the batch" do
+    alias Replicant.{AssemblerServer, Connection}
+    alias Replicant.Decoder.Messages.StreamCommit
+
     # Cross-mode composition (Task 8): a SPILLED streamed txn in a SINK-OWNED batch is only BUFFERED
     # at StreamCommit (not delivered until flush), so its spill file must SURVIVE from StreamCommit
     # to flush/reset — the deliver_now delete never runs for this path (it routes to
@@ -2324,6 +2327,95 @@ defmodule Replicant.AssemblerTest do
       base = Path.join(System.tmp_dir!(), "asm_spill_batch_#{System.unique_integer([:positive])}")
       on_exit(fn -> File.rm_rf(base) end)
       %{base: base}
+    end
+
+    test "an expired batch timer cannot flush the replacement batch", %{base: base} do
+      {:ok, state} = AssemblerServer.init(slot_name: "sp", sink: SpillBatchSink)
+      {asm, _path} = spill_batch_setup(base, SpillBatchSink)
+      asm = %{asm | batch: Keyword.put(asm.batch, :max_delay_ms, 10)}
+
+      assert {:noreply, state} =
+               AssemblerServer.handle_cast(
+                 {:message, %StreamCommit{xid: 100, commit_lsn: 900}, 0, self()},
+                 %{state | asm: asm}
+               )
+
+      expired =
+        receive do
+          :batch_timeout -> :batch_timeout
+          {:timeout, _ref, :batch_timeout} = timeout -> timeout
+        after
+          1000 -> flunk("the first batch timer did not fire")
+        end
+
+      {:noreply, state} = AssemblerServer.handle_cast({:reset_batch}, state)
+      {asm, path} = stream_spilled_txn(state.asm, 200, 4..6)
+      asm = %{asm | batch: Keyword.put(asm.batch, :max_delay_ms, 60_000)}
+
+      assert {:noreply, state} =
+               AssemblerServer.handle_cast(
+                 {:message, %StreamCommit{xid: 200, commit_lsn: 1000}, 0, self()},
+                 %{state | asm: asm}
+               )
+
+      {:noreply, after_expiry} = AssemblerServer.handle_info(expired, state)
+
+      try do
+        assert after_expiry.batch_timer == state.batch_timer
+        assert after_expiry.asm.pending_lsn == 1000
+        assert File.exists?(path)
+        refute_received {:sink_committed, _}
+        refute_received {:bd, _}
+      after
+        AssemblerServer.handle_cast({:reset_batch}, after_expiry)
+      end
+    end
+
+    test "connection activation cannot unlink a spill file before a pending flush opens it",
+         %{base: base} do
+      {asm, path} = spill_batch_setup(base, SpillBatchSink)
+
+      assert {:buffered, asm} =
+               Assembler.handle_message(asm, %StreamCommit{xid: 100, commit_lsn: 900})
+
+      assert File.exists?(path)
+
+      # Run the connection's activation callback while the assembler still owns its batch.
+      connection = %Connection{
+        step: :read_slot_origin,
+        slot_name: asm.slot_name,
+        publication: ["pub"],
+        streaming: [spill: asm.spill],
+        batch_delivery: asm.batch,
+        sink: SpillBatchSink
+      }
+
+      assert {:stream, _sql, [], _state} =
+               Connection.handle_result([%Postgrex.Result{rows: [["0/100"]]}], connection)
+
+      assert {:ok, 900, _asm} = Assembler.flush_batch(asm, :max_delay_ms)
+      assert_received {:bd, 1}
+      assert_received {:bd, 2}
+      assert_received {:bd, 3}
+      refute File.exists?(path)
+    end
+
+    test "a batch failure removes the batch spill and any open stream spill", %{base: base} do
+      {asm, batch_path} = spill_batch_setup(base, SpillBatchFaultSink)
+
+      assert {:buffered, asm} =
+               Assembler.handle_message(asm, %StreamCommit{xid: 100, commit_lsn: 900})
+
+      {asm, open_path} = stream_spilled_txn(asm, 200, 4..6)
+      assert File.exists?(batch_path)
+      assert File.exists?(open_path)
+
+      assert {:error, %Replicant.Error{reason: :sink_failed}, asm} =
+               Assembler.flush_batch(asm, :max_delay_ms)
+
+      assert File.ls!(Path.join(base, "sp")) == []
+      assert asm.stream_txns == %{}
+      assert asm.batch_spill_paths == []
     end
 
     test "a spilled txn in a sink-owned batch migrates its spill file to the batch; flush deletes it (no orphan, no use-after-delete)",
