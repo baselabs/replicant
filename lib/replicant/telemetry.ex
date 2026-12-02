@@ -4,7 +4,7 @@
 
 defmodule Replicant.Telemetry do
   @moduledoc """
-  Replicant emits structure-only events for operators who monitor pipelines
+  Replicant emits 38 structure-only events for operators who monitor pipelines
   and sinks. Event metadata and measurements use closed key and value-shape
   allowlists. A rejected entry raises without including the rejected value.
 

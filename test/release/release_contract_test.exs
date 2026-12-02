@@ -55,7 +55,7 @@ defmodule Replicant.ReleaseContractTest do
 
     telemetry = File.read!(Path.join(root, "lib/replicant/telemetry.ex"))
     assert telemetry =~ "[:replicant, :pipeline, :halted]"
-    assert telemetry =~ "31 structure-only events"
+    assert telemetry =~ "38 structure-only events"
 
     for path <- [
           "documentation/topics/delivery/snapshot-coverage.md",
