@@ -20,7 +20,7 @@ The notebook owns its demo tables and slots in the database you select.
 
 ```elixir
 Mix.install([
-  {:replicant, "~> 3.0"},
+  {:replicant, "~> 3.1"},
   {:kino, "~> 0.14"}
 ])
 ```

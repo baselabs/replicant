@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-02
+
 ### Added
 
 - Add `origin: :any | :none` to select all origins or only locally originated
@@ -1244,7 +1246,8 @@ against a real-PG16 crash-injection suite (loss = 0, effect-dup = 0).
   **permanent** fail-closed halt (operator restart required), not auto-retry
   (spec §6 / §14.18).
 
-[Unreleased]: https://github.com/baselabs/replicant/compare/baselabs_replicant-v3.0.0...HEAD
+[Unreleased]: https://github.com/baselabs/replicant/compare/baselabs_replicant-v3.1.0...HEAD
+[3.1.0]: https://github.com/baselabs/replicant/compare/baselabs_replicant-v3.0.0...baselabs_replicant-v3.1.0
 [3.0.0]: https://github.com/baselabs/replicant/compare/baselabs_replicant-v2.1.1...baselabs_replicant-v3.0.0
 [2.1.1]: https://github.com/baselabs/replicant/compare/baselabs_replicant-v2.1.0...baselabs_replicant-v2.1.1
 [2.1.0]: https://github.com/baselabs/replicant/compare/baselabs_replicant-v2.0.0...baselabs_replicant-v2.1.0
