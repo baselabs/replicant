@@ -459,6 +459,10 @@ defmodule Replicant.PublishWorkflowTest do
     install =
       Enum.find(action["runs"]["steps"], &String.contains?(&1["run"] || "", @hex_version_url))
 
+    refute install["working-directory"]
+    assert install["run"] =~ "hex_dir=$(mktemp -d)"
+    assert install["run"] =~ ~S|trap 'rm -rf -- "$hex_dir"' EXIT|
+    assert install["run"] =~ ~S|cd "$hex_dir"|
     assert_hex_install!(install, "${{ inputs.hex }}")
   end
 
@@ -791,6 +795,7 @@ defmodule Replicant.PublishWorkflowTest do
     assert reader["with"] == %{"path" => @runtime_file}
     assert runtime["uses"] == @beam_action_ref
     assert runtime["with"]["install-hex"] == "false"
+    assert install_hex["working-directory"] == "${{ runner.temp }}"
     assert_hex_install!(install_hex, "${{ steps.toolchain.outputs.hex }}")
 
     assert source == %{
@@ -842,7 +847,6 @@ defmodule Replicant.PublishWorkflowTest do
   end
 
   defp assert_hex_install!(step, version) do
-    assert step["working-directory"] == "${{ runner.temp }}"
     assert step["env"] == %{"HEX_VERSION" => version}
     assert step["run"] =~ @hex_version_url
     assert step["run"] =~ ~S|"$pin" == "$HEX_VERSION"|
@@ -953,8 +957,8 @@ defmodule Replicant.PublishWorkflowTest do
   defp assert_example_audits!(action) do
     steps = action["runs"]["steps"]
 
-    for directory <- [nil, "examples/replication_pipeline"] do
-      assert_fetch_before_hex_audit!(steps, directory)
+    for prefix <- ["", "cd examples/replication_pipeline\n"] do
+      assert_fetch_before_hex_audit!(steps, prefix)
     end
 
     audit_tool =
@@ -969,15 +973,15 @@ defmodule Replicant.PublishWorkflowTest do
     assert is_integer(audit_tool) and is_integer(example_audit) and audit_tool < example_audit
   end
 
-  defp assert_fetch_before_hex_audit!(steps, directory) do
+  defp assert_fetch_before_hex_audit!(steps, prefix) do
     commands =
-      for step <- steps,
-          step["working-directory"] == directory,
-          is_binary(step["run"]),
-          do: step["run"]
+      for %{"run" => run} = step <- steps,
+          is_nil(step["working-directory"]),
+          String.starts_with?(run, prefix),
+          do: String.replace_prefix(run, prefix, "")
 
-    fetch = Enum.find_index(commands, &String.contains?(&1, "mix deps.get --check-locked"))
-    audit = Enum.find_index(commands, &(&1 == "mix hex.audit"))
+    fetch = Enum.find_index(commands, &String.starts_with?(&1, "mix deps.get --check-locked\n"))
+    audit = Enum.find_index(commands, &(String.trim_trailing(&1) == "mix hex.audit"))
     assert is_integer(fetch) and is_integer(audit) and fetch < audit
   end
 

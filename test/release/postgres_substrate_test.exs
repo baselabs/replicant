@@ -9,8 +9,16 @@ defmodule Replicant.PostgresSubstrateTest do
 
   test "the reader derives engine and compatibility coverage from the declarations" do
     with_reader(fn declaration, reference, paths ->
-      {output, 0, result} = read_lanes(declaration, reference, paths)
-      assert output == ""
+      {output, 0} = read_lanes(declaration, reference, paths)
+
+      result =
+        output
+        |> String.split("\n", trim: true)
+        |> Map.new(fn line ->
+          [key, value] = String.split(line, "=", parts: 2)
+          {key, value}
+        end)
+
       matrix = JSON.decode!(result["matrix"])["pg"]
       [engine | compatibility] = matrix
       lanes = declaration["compatibility"]
@@ -68,15 +76,13 @@ defmodule Replicant.PostgresSubstrateTest do
         ] ++ Enum.map(invalid_lanes, &Map.put(declaration, "compatibility", &1))
 
       for mutation <- mutations do
-        {_output, status, result} = read_lanes(mutation, reference, paths)
+        assert {"", status} = read_lanes(mutation, reference, paths)
         assert status != 0
-        assert result == %{}
       end
 
       for bad_ref <- [String.trim(reference), reference <> reference, "invalid\n"] do
-        {_output, status, result} = read_lanes(declaration, bad_ref, paths)
+        assert {"", status} = read_lanes(declaration, bad_ref, paths)
         assert status != 0
-        assert result == %{}
       end
     end)
   end
@@ -197,26 +203,9 @@ defmodule Replicant.PostgresSubstrateTest do
   defp read_lanes(declaration, reference, dir) do
     input = Path.join(dir, "lanes.json")
     ref = Path.join(dir, "postgres.ref")
-    output = Path.join(dir, "output")
     File.write!(input, JSON.encode!(declaration))
     File.write!(ref, reference)
-    File.write!(output, "")
 
-    {text, status} =
-      System.cmd(Path.join(@root, "scripts/ci/postgres-lanes.sh"), [input, ref],
-        env: [{"GITHUB_OUTPUT", output}],
-        stderr_to_stdout: true
-      )
-
-    result =
-      output
-      |> File.read!()
-      |> String.split("\n", trim: true)
-      |> Map.new(fn line ->
-        [key, value] = String.split(line, "=", parts: 2)
-        {key, value}
-      end)
-
-    {text, status, result}
+    System.cmd(Path.join(@root, "scripts/ci/postgres-lanes.sh"), [input, ref])
   end
 end

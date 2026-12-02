@@ -11,54 +11,81 @@ inputs:
 runs:
   using: composite
   steps:
+    # Set the Mix environment on each covering command so it also works outside a workflow.
+    # Keep the lock setting until the pinned Elixir includes the Mix build-lock fix.
     - name: Check library formatting
       shell: bash
+      env:
+        MIX_ENV: test
+        MIX_OS_CONCURRENCY_LOCK: "0"
       run: mix format --check-formatted --no-compile
 
     - name: Check reference pipeline formatting
       shell: bash
-      working-directory: examples/replication_pipeline
-      run: mix format --check-formatted --no-compile
+      env:
+        MIX_ENV: test
+        MIX_OS_CONCURRENCY_LOCK: "0"
+      run: |
+        cd examples/replication_pipeline
+        mix format --check-formatted --no-compile
 
     - name: Match and install the release action's Hex version
       shell: bash
-      working-directory: ${{ runner.temp }}
       env:
         HEX_VERSION: ${{ inputs.hex }}
       run: |
+        hex_dir=$(mktemp -d)
+        trap 'rm -rf -- "$hex_dir"' EXIT
+        cd "$hex_dir"
         pin="$(curl --fail --silent --show-error --max-time 30 https://raw.githubusercontent.com/baselabs/.github/654fcd0ef63daf8e3f79dfeb4ca900adffd0d4e2/.github/actions/hex-publish/hex-version)"
         [[ "$pin" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$pin" == "$HEX_VERSION" ]]
         mix local.hex "$pin" --force
 
     - name: Check library dependency declaration and lockfile
       shell: bash
+      env:
+        MIX_ENV: test
+        MIX_OS_CONCURRENCY_LOCK: "0"
       run: |
         mix deps.get --check-locked
         mix deps.unlock --check-unused
 
     - name: Check reference pipeline dependency declaration and lockfile
       shell: bash
-      working-directory: examples/replication_pipeline
+      env:
+        MIX_ENV: test
+        MIX_OS_CONCURRENCY_LOCK: "0"
       run: |
+        cd examples/replication_pipeline
         mix deps.get --check-locked
         mix deps.unlock --check-unused
 
     - name: Check the Hex package declaration
       shell: bash
+      env:
+        MIX_ENV: test
+        MIX_OS_CONCURRENCY_LOCK: "0"
       run: |
-        package_dir=$(mktemp -d "$RUNNER_TEMP/replicant-package.XXXXXX")
+        package_dir=$(mktemp -d)
         trap 'rm -rf -- "$package_dir"' EXIT
         mix hex.build --unpack --output "$package_dir/unpacked"
         elixir scripts/ci/check_package.exs "$package_dir/unpacked"
 
     - name: Audit library Hex dependencies
       shell: bash
+      env:
+        MIX_ENV: test
+        MIX_OS_CONCURRENCY_LOCK: "0"
       run: mix hex.audit
 
     - name: Audit reference pipeline Hex dependencies
       shell: bash
-      working-directory: examples/replication_pipeline
-      run: mix hex.audit
+      env:
+        MIX_ENV: test
+        MIX_OS_CONCURRENCY_LOCK: "0"
+      run: |
+        cd examples/replication_pipeline
+        mix hex.audit
 
     - name: Check license declarations
       shell: bash
@@ -68,18 +95,27 @@ runs:
     # Build only the locked audit and lint tools and their dependency closure.
     - name: Prepare the audit and source lint tools
       shell: bash
+      env:
+        MIX_ENV: test
+        MIX_OS_CONCURRENCY_LOCK: "0"
       run: |
         mix deps.compile --include-children mix_audit credo sobelow
         (cd examples/replication_pipeline && mix deps.compile --include-children credo sobelow)
 
     - name: Audit both lockfiles with the library's locked advisory tool
       shell: bash
+      env:
+        MIX_ENV: test
+        MIX_OS_CONCURRENCY_LOCK: "0"
       run: |
         mix 'do' loadpaths --no-deps-check + deps.audit
         mix 'do' loadpaths --no-deps-check + deps.audit --path examples/replication_pipeline
 
     - name: Lint library and reference pipeline source
       shell: bash
+      env:
+        MIX_ENV: test
+        MIX_OS_CONCURRENCY_LOCK: "0"
       run: |
         lint_source() {
           mix 'do' loadpaths --no-deps-check + credo --strict + sobelow --exit medium --no-router --skip
@@ -90,6 +126,9 @@ runs:
 
     - name: Check release, workflow, and substrate contracts
       shell: bash
+      env:
+        MIX_ENV: test
+        MIX_OS_CONCURRENCY_LOCK: "0"
       run: |
         mix run --no-compile --no-deps-check --no-start -e '
           Code.require_file("test/support/ci_progress.ex")

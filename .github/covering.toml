@@ -1,0 +1,93 @@
+# SPDX-FileCopyrightText: © 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
+# Quick and qualification expand to the same ordered gate commands.
+gate = [
+  "scripts/toolchain.sh --self-test",
+  "scripts/ci/postgres-lanes.sh > /dev/null",
+  { run = "mix format --check-formatted --no-compile", env = { MIX_ENV = "test", MIX_OS_CONCURRENCY_LOCK = "0" } },
+  { run = '''
+cd examples/replication_pipeline
+mix format --check-formatted --no-compile
+''', env = { MIX_ENV = "test", MIX_OS_CONCURRENCY_LOCK = "0" } },
+  { run = '''
+mix deps.get --check-locked
+mix deps.unlock --check-unused
+''', env = { MIX_ENV = "test", MIX_OS_CONCURRENCY_LOCK = "0" } },
+  { run = '''
+cd examples/replication_pipeline
+mix deps.get --check-locked
+mix deps.unlock --check-unused
+''', env = { MIX_ENV = "test", MIX_OS_CONCURRENCY_LOCK = "0" } },
+  { run = '''
+package_dir=$(mktemp -d)
+trap 'rm -rf -- "$package_dir"' EXIT
+mix hex.build --unpack --output "$package_dir/unpacked"
+elixir scripts/ci/check_package.exs "$package_dir/unpacked"
+''', env = { MIX_ENV = "test", MIX_OS_CONCURRENCY_LOCK = "0" } },
+  { run = "mix hex.audit", env = { MIX_ENV = "test", MIX_OS_CONCURRENCY_LOCK = "0" } },
+  { run = '''
+cd examples/replication_pipeline
+mix hex.audit
+''', env = { MIX_ENV = "test", MIX_OS_CONCURRENCY_LOCK = "0" } },
+  "pipx run --spec 'reuse[charset-normalizer]==6.3.0' reuse lint -q",
+  { run = '''
+mix deps.compile --include-children mix_audit credo sobelow
+(cd examples/replication_pipeline && mix deps.compile --include-children credo sobelow)
+''', env = { MIX_ENV = "test", MIX_OS_CONCURRENCY_LOCK = "0" } },
+  { run = '''
+mix 'do' loadpaths --no-deps-check + deps.audit
+mix 'do' loadpaths --no-deps-check + deps.audit --path examples/replication_pipeline
+''', env = { MIX_ENV = "test", MIX_OS_CONCURRENCY_LOCK = "0" } },
+  { run = '''
+lint_source() {
+  mix 'do' loadpaths --no-deps-check + credo --strict + sobelow --exit medium --no-router --skip
+}
+
+lint_source
+(cd examples/replication_pipeline && lint_source)
+''', env = { MIX_ENV = "test", MIX_OS_CONCURRENCY_LOCK = "0" } },
+  { run = """
+mix run --no-compile --no-deps-check --no-start -e '
+  Code.require_file("test/support/ci_progress.ex")
+  ExUnit.start(formatters: [ExUnit.CLIFormatter, Replicant.Test.CIProgress])
+  Code.require_file("test/release/release_contract_test.exs")
+  Code.require_file("test/release/publish_workflow_test.exs")
+  Code.require_file("test/release/postgres_substrate_test.exs")
+'
+""", env = { MIX_ENV = "test", MIX_OS_CONCURRENCY_LOCK = "0" } },
+]
+setup = ["actions/checkout", "erlef/setup-beam"]
+
+[[ci_only]]
+job = "gate"
+step = "Read the runtime versions"
+reason = "Takes the version file path from an action input and exports versions for runtime setup and downstream jobs."
+
+[[ci_only]]
+job = "gate"
+step = "Refuse a differing runtime"
+reason = "Checks the runtime installed on the runner against the versions passed to the setup action."
+
+[[ci_only]]
+job = "gate"
+step = "Match and install the release action's Hex version"
+reason = "Uses the Hex version exported by the workflow's toolchain step to prepare the runner."
+
+[[ci_only]]
+job = "gate"
+step = "Export the PostgreSQL lane matrix"
+reason = "Publishes the validated lane declaration as GitHub Actions job outputs."
+
+[[ignore_env]]
+name = "GATE_CLASS"
+reason = "Classifies the job for CI reporting."
+
+[[ignore_env]]
+name = "MIX_ENV"
+reason = "Covering Mix commands declare the test environment explicitly. The other covering commands do not invoke Mix."
+
+[[ignore_env]]
+name = "MIX_OS_CONCURRENCY_LOCK"
+reason = "Covering Mix commands declare the lock setting explicitly. The other covering commands do not invoke Mix."

@@ -5,8 +5,8 @@
 
 set -euo pipefail
 # This is the only reader of the compatibility declaration. Validate everything
-# before publishing any matrix output; callers may supply paths for contract tests.
-python3 - "${1:-.github/postgres-lanes.json}" "${2:-.github/postgres.ref}" >> "${GITHUB_OUTPUT:?}" <<'PY'
+# before writing any matrix output to stdout. The workflow forwards it to later jobs.
+python3 - "${1:-.github/postgres-lanes.json}" "${2:-.github/postgres.ref}" <<'PY'
 import json, re, sys
 from pathlib import Path
 

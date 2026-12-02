@@ -28,6 +28,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5 # Green run 46873109441: BEAM setup and audits proxy 0m50s + 4m10s
     env:
+      GATE_CLASS: edit-computable
       MIX_ENV: test
       MIX_OS_CONCURRENCY_LOCK: "0" # Remove when pinned Elixir includes the Mix build-lock fix.
     outputs:
@@ -43,8 +44,7 @@ jobs:
       - uses: ./.github/actions/toolchain
         id: toolchain
       - name: Check the PostgreSQL lane declaration
-        id: lanes
-        run: scripts/ci/postgres-lanes.sh
+        run: scripts/ci/postgres-lanes.sh > /dev/null
       - uses: ./.github/actions/beam
         with:
           elixir: ${{ steps.toolchain.outputs.elixir }}
@@ -53,6 +53,9 @@ jobs:
       - uses: ./.github/actions/edit-gates
         with:
           hex: ${{ steps.toolchain.outputs.hex }}
+      - name: Export the PostgreSQL lane matrix
+        id: lanes
+        run: scripts/ci/postgres-lanes.sh >> "$GITHUB_OUTPUT"
 
   static:
     needs: gate
@@ -147,7 +150,7 @@ jobs:
           persist-credentials: false
       - name: Read the PostgreSQL lane declaration
         id: lanes
-        run: scripts/ci/postgres-lanes.sh
+        run: scripts/ci/postgres-lanes.sh >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           pattern: postgres-receipts-*
