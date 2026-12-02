@@ -5,6 +5,8 @@
 defmodule Replicant.PipelineTest do
   use ExUnit.Case, async: false
 
+  alias Replicant.Error
+
   defmodule StateMirrorEmpty do
     @behaviour Replicant.Sink
     @impl true
@@ -37,6 +39,19 @@ defmodule Replicant.PipelineTest do
 
   test "rejects an invalid slot identifier before starting anything" do
     assert {:error, :invalid_identifier} = Replicant.start_link(opts("bad'; DROP", []))
+  end
+
+  test "rejects a misspelled origin before starting a pipeline" do
+    on_exit(fn -> Replicant.stop("pl_misspelled") end)
+
+    assert {:error, %Error{reason: :config_invalid, shape: "option=unknown"}} =
+             Replicant.start_link(opts("pl_misspelled", orign: :none, go_forward_only: true))
+
+    assert Registry.lookup(Replicant.Registry, {"pl_misspelled", :pipeline}) == []
+  end
+
+  test "rejects options that are not a keyword list" do
+    assert {:error, :config_invalid} = Replicant.start_link(%{})
   end
 
   test "starts a supervised pipeline (Connection + AssemblerServer registered) then stops it" do

@@ -44,9 +44,29 @@ defmodule Replicant.Config do
           decoder: Replicant.Decoder.Plugin.decoder_atom()
         }
 
+  @start_option_keys [
+    :connection,
+    :slot_name,
+    :publication,
+    :replication_sets,
+    :sink,
+    :decoder,
+    :origin,
+    :go_forward_only,
+    :snapshot,
+    :checkpoint_store,
+    :batch_delivery,
+    :streaming,
+    :max_inflight_lag,
+    :receive_timeout,
+    :max_command_retries,
+    :messages,
+    :failover
+  ]
+
   @doc """
   Validate raw `start_link` options into a normalised config map, or return a
-  structural error: `:config_invalid` (missing/mis-shaped connection or opts),
+  structural error: `:config_invalid` (missing connection or malformed options),
   `:invalid_identifier` (slot/publication fails the Postgres-identifier
   allowlist), `:invalid_sink` (sink is not a module exporting the two mandatory
   callbacks), `:conflicting_start_mode` (`go_forward_only: true` AND any snapshot
@@ -58,11 +78,17 @@ defmodule Replicant.Config do
   sink does not implement `handle_batch/1`), `:messages_unsupported` (`messages: true`
   is set but the sink does not implement `handle_message/2`). A `snapshot` value
   that is neither a boolean nor a `[mode: :incremental, ...]` keyword (or has
-  non-positive knobs) is `:config_invalid`. Invalid `decoder:` and `origin:`
-  values return a value-free `%Error{reason: :config_invalid}` whose shape names
-  the option (`"option=decoder"` or `"option=origin"`).
+  non-positive knobs) is `:config_invalid`.
+
+  Unknown top-level keys and duplicate Replicant keys return a value-free
+  `%Error{reason: :config_invalid}` with shape `"option=unknown"` and
+  `"option=duplicate"`, respectively. An invalid `decoder:`, `origin:` or
+  `go_forward_only:` value names the option. Unknown keys and malformed entries
+  in Replicant-owned nested lists name the enclosing option. Malformed entries
+  in a connection list name that connection. Removed options and a misplaced
+  top-level `batch:` return `{:error, :config_invalid}`.
   """
-  @spec validate(keyword()) ::
+  @spec validate(term()) ::
           {:ok, t()}
           | {:error,
              :config_invalid
@@ -74,11 +100,16 @@ defmodule Replicant.Config do
              | :messages_unsupported
              | :decoder_capability_unsupported
              | Error.t()}
-  def validate(opts) when is_list(opts) do
-    with {:ok, connection} <- fetch_connection(opts),
-         {:ok, decoder} <- fetch_decoder(opts),
+  def validate(opts) do
+    if Keyword.keyword?(opts), do: validate_options(opts), else: {:error, :config_invalid}
+  end
+
+  defp validate_options(opts) do
+    with {:ok, decoder} <- fetch_decoder(opts),
          {:ok, origin} <- fetch_origin(opts),
          :ok <- reject_removed_options(opts),
+         :ok <- validate_option_keys(opts, @start_option_keys, "option=unknown"),
+         {:ok, connection} <- fetch_connection(opts, "option=connection"),
          {:ok, table_set} <- fetch_table_set(opts, decoder),
          {:ok, checkpoint_store} <- fetch_checkpoint_store(opts),
          {:ok, max_inflight_lag} <- fetch_max_inflight_lag(opts),
@@ -87,11 +118,11 @@ defmodule Replicant.Config do
          {:ok, batch_delivery} <- fetch_batch_delivery(opts, checkpoint_store, max_inflight_lag),
          {:ok, sink} <- fetch_sink(opts, checkpoint_store != nil, batch_delivery != nil),
          {:ok, messages} <- fetch_messages(opts, sink),
-         {:ok, batch} <- fetch_batch(opts, checkpoint_store, max_inflight_lag),
+         {:ok, batch} <- fetch_batch(checkpoint_store, max_inflight_lag),
          {:ok, streaming} <- fetch_streaming(opts, max_inflight_lag),
          {:ok, failover} <- fetch_failover(opts),
          :ok <- validate_decoder_capabilities(decoder, streaming, messages, failover, origin),
-         go_forward_only = Keyword.get(opts, :go_forward_only, false) == true,
+         {:ok, go_forward_only} <- fetch_go_forward_only(opts),
          {:ok, snapshot} <- fetch_snapshot(opts),
          :ok <- validate_start_mode(go_forward_only, snapshot),
          :ok <- validate_snapshot_support(snapshot, sink, checkpoint_store != nil) do
@@ -119,12 +150,26 @@ defmodule Replicant.Config do
     end
   end
 
-  def validate(_opts), do: {:error, :config_invalid}
+  defp validate_option_keys(opts, allowed, shape) do
+    if Keyword.keyword?(opts) do
+      keys = Keyword.keys(opts)
+
+      cond do
+        Enum.any?(keys, &(&1 not in allowed)) -> invalid_option(shape)
+        keys != Enum.uniq(keys) -> invalid_option("option=duplicate")
+        true -> :ok
+      end
+    else
+      invalid_option(shape)
+    end
+  end
+
+  defp invalid_option(shape), do: {:error, %Error{reason: :config_invalid, shape: shape}}
 
   defp fetch_decoder(opts) do
     case Keyword.get(opts, :decoder, :pgoutput) do
       decoder when decoder in [:pgoutput, :pglogical] -> {:ok, decoder}
-      _bad -> {:error, %Error{reason: :config_invalid, shape: "option=decoder"}}
+      _bad -> invalid_option("option=decoder")
     end
   end
 
@@ -132,16 +177,24 @@ defmodule Replicant.Config do
     case Keyword.fetch(opts, :origin) do
       :error -> {:ok, nil}
       {:ok, origin} when origin in [:any, :none] -> {:ok, origin}
-      {:ok, _bad} -> {:error, %Error{reason: :config_invalid, shape: "option=origin"}}
+      {:ok, _bad} -> invalid_option("option=origin")
     end
   end
 
   defp reject_removed_options(opts) do
-    removed = [:tables, :allow_keyless_tables, :schema_check_interval]
+    # Preserve the existing refusal for removed decoder keys and misplaced :batch.
+    legacy_invalid = [:tables, :allow_keyless_tables, :schema_check_interval, :batch]
 
-    if Enum.any?(removed, &Keyword.has_key?(opts, &1)),
+    if Enum.any?(legacy_invalid, &Keyword.has_key?(opts, &1)),
       do: {:error, :config_invalid},
       else: :ok
+  end
+
+  defp fetch_go_forward_only(opts) do
+    case Keyword.get(opts, :go_forward_only, false) do
+      bool when is_boolean(bool) -> {:ok, bool}
+      _bad -> invalid_option("option=go_forward_only")
+    end
   end
 
   # A pipeline selects either publications or pglogical replication sets. Every
@@ -278,18 +331,26 @@ defmodule Replicant.Config do
         {:ok, bool}
 
       kw when is_list(kw) ->
-        chunk_rows = Keyword.get(kw, :chunk_rows, 1000)
-        max_pending = Keyword.get(kw, :max_pending_chunks, 4)
-
-        if Keyword.get(kw, :mode) == :incremental and positive_integer?(chunk_rows) and
-             positive_integer?(max_pending) do
-          {:ok, [mode: :incremental, chunk_rows: chunk_rows, max_pending_chunks: max_pending]}
-        else
-          {:error, :config_invalid}
-        end
+        normalize_snapshot(kw)
 
       _other ->
         {:error, :config_invalid}
+    end
+  end
+
+  defp normalize_snapshot(opts) do
+    keys = [:mode, :chunk_rows, :max_pending_chunks]
+
+    with :ok <- validate_option_keys(opts, keys, "option=snapshot") do
+      chunk_rows = Keyword.get(opts, :chunk_rows, 1000)
+      max_pending = Keyword.get(opts, :max_pending_chunks, 4)
+
+      if Keyword.get(opts, :mode) == :incremental and positive_integer?(chunk_rows) and
+           positive_integer?(max_pending) do
+        {:ok, [mode: :incremental, chunk_rows: chunk_rows, max_pending_chunks: max_pending]}
+      else
+        {:error, :config_invalid}
+      end
     end
   end
 
@@ -382,16 +443,12 @@ defmodule Replicant.Config do
   end
 
   # Batching (spec §7) is opt-in via a NESTED :batch under :checkpoint_store — whose presence
-  # IS lib mode — so batching in sink-owned mode is structurally unreachable. A misplaced
-  # TOP-LEVEL :batch (a sibling of :checkpoint_store, the likely mistake) is a config error,
-  # never silently ignored. The two user knobs are positive integers; the lag-safety cap
-  # max_span is DERIVED = div(max_inflight_lag, 4) (never a user knob).
-  defp fetch_batch(opts, checkpoint_store, max_inflight_lag) do
-    cond do
-      Keyword.has_key?(opts, :batch) -> {:error, :config_invalid}
-      not is_list(checkpoint_store) -> {:ok, nil}
-      true -> normalize_batch(Keyword.get(checkpoint_store, :batch), max_inflight_lag)
-    end
+  # IS lib mode — so library-owned batching in sink-owned mode is structurally unreachable.
+  # reject_removed_options/1 refuses a misplaced top-level :batch.
+  defp fetch_batch(nil, _max_inflight_lag), do: {:ok, nil}
+
+  defp fetch_batch(store, max_inflight_lag) do
+    normalize_batch(Keyword.get(store, :batch), max_inflight_lag, "option=checkpoint_store.batch")
   end
 
   # Batch delivery (spec §6) is opt-in via a TOP-LEVEL :batch_delivery keyword (a sibling of
@@ -400,10 +457,10 @@ defmodule Replicant.Config do
   # the combination is rejected fail-closed rather than silently ignored. The knobs are the same
   # two positive integers as lib-mode :batch, with the same DERIVED max_span (never a user knob).
   defp fetch_batch_delivery(opts, checkpoint_store, max_inflight_lag) do
-    cond do
-      not Keyword.has_key?(opts, :batch_delivery) -> {:ok, nil}
-      is_list(checkpoint_store) -> {:error, :config_invalid}
-      true -> normalize_batch(Keyword.get(opts, :batch_delivery), max_inflight_lag)
+    case Keyword.fetch(opts, :batch_delivery) do
+      :error -> {:ok, nil}
+      {:ok, _batch} when is_list(checkpoint_store) -> {:error, :config_invalid}
+      {:ok, batch} -> normalize_batch(batch, max_inflight_lag, "option=batch_delivery")
     end
   end
 
@@ -418,18 +475,25 @@ defmodule Replicant.Config do
         {:ok, nil}
 
       streaming when is_list(streaming) ->
-        max_concurrent = Keyword.get(streaming, :max_concurrent_txns, 64)
+        keys = [:max_concurrent_txns, :spill]
 
-        with true <- positive_integer?(max_concurrent),
+        with :ok <- validate_option_keys(streaming, keys, "option=streaming"),
+             {:ok, max_concurrent} <- fetch_max_concurrent_txns(streaming),
              {:ok, spill} <- fetch_spill(Keyword.get(streaming, :spill), max_inflight_lag) do
           {:ok, [max_concurrent_txns: max_concurrent] ++ spill}
-        else
-          _ -> {:error, :config_invalid}
         end
 
       _ ->
         {:error, :config_invalid}
     end
+  end
+
+  defp fetch_max_concurrent_txns(streaming) do
+    max_concurrent = Keyword.get(streaming, :max_concurrent_txns, 64)
+
+    if positive_integer?(max_concurrent),
+      do: {:ok, max_concurrent},
+      else: {:error, :config_invalid}
   end
 
   # Spill (spec §7) is opt-in via a NESTED :spill under :streaming. Presence enables consumer disk
@@ -439,35 +503,39 @@ defmodule Replicant.Config do
   defp fetch_spill(nil, _max_inflight_lag), do: {:ok, []}
 
   defp fetch_spill(spill, max_inflight_lag) when is_list(spill) do
-    dir = Keyword.get(spill, :dir, Path.join(System.tmp_dir!(), "replicant_spill"))
-    max_spill_bytes = Keyword.get(spill, :max_spill_bytes, 16 * max_inflight_lag)
+    with :ok <- validate_option_keys(spill, [:dir, :max_spill_bytes], "option=streaming.spill") do
+      dir = Keyword.get(spill, :dir, Path.join(System.tmp_dir!(), "replicant_spill"))
+      max_spill_bytes = Keyword.get(spill, :max_spill_bytes, 16 * max_inflight_lag)
 
-    if is_binary(dir) and dir != "" and positive_integer?(max_spill_bytes),
-      do: {:ok, [spill: [dir: dir, max_spill_bytes: max_spill_bytes]]},
-      else: {:error, :config_invalid}
+      if is_binary(dir) and dir != "" and positive_integer?(max_spill_bytes),
+        do: {:ok, [spill: [dir: dir, max_spill_bytes: max_spill_bytes]]},
+        else: {:error, :config_invalid}
+    end
   end
 
   defp fetch_spill(_bad, _max_inflight_lag), do: {:error, :config_invalid}
 
-  defp normalize_batch(nil, _max_inflight_lag), do: {:ok, nil}
+  defp normalize_batch(nil, _max_inflight_lag, _shape), do: {:ok, nil}
 
-  defp normalize_batch(batch, max_inflight_lag) when is_list(batch) do
-    max_transactions = Keyword.get(batch, :max_transactions, 100)
-    max_delay_ms = Keyword.get(batch, :max_delay_ms, 1000)
+  defp normalize_batch(batch, max_inflight_lag, shape) when is_list(batch) do
+    with :ok <- validate_option_keys(batch, [:max_transactions, :max_delay_ms], shape) do
+      max_transactions = Keyword.get(batch, :max_transactions, 100)
+      max_delay_ms = Keyword.get(batch, :max_delay_ms, 1000)
 
-    if positive_integer?(max_transactions) and positive_integer?(max_delay_ms) do
-      {:ok,
-       [
-         max_transactions: max_transactions,
-         max_delay_ms: max_delay_ms,
-         max_span: div(max_inflight_lag, 4)
-       ]}
-    else
-      {:error, :config_invalid}
+      if positive_integer?(max_transactions) and positive_integer?(max_delay_ms) do
+        {:ok,
+         [
+           max_transactions: max_transactions,
+           max_delay_ms: max_delay_ms,
+           max_span: div(max_inflight_lag, 4)
+         ]}
+      else
+        {:error, :config_invalid}
+      end
     end
   end
 
-  defp normalize_batch(_bad, _max_inflight_lag), do: {:error, :config_invalid}
+  defp normalize_batch(_bad, _max_inflight_lag, _shape), do: {:error, :config_invalid}
 
   defp positive_integer?(n), do: is_integer(n) and n > 0
 
@@ -480,23 +548,31 @@ defmodule Replicant.Config do
         {:ok, nil}
 
       {:ok, store} when is_list(store) ->
-        with conn when is_list(conn) and conn != [] <- Keyword.get(store, :connection),
-             :ok <- validate_store_table(Keyword.get(store, :table)),
-             :ok <- validate_store_table(Keyword.get(store, :progress_table)),
-             {:ok, max_retries, backoff} <- validate_retry_opts(store) do
-          {:ok, Keyword.merge(store, max_retries: max_retries, retry_backoff_ms: backoff)}
-        else
-          {:error, :invalid_identifier} = err -> err
-          _ -> {:error, :config_invalid}
-        end
+        normalize_checkpoint_store(store)
 
       {:ok, _bad} ->
         {:error, :config_invalid}
     end
   end
 
-  defp validate_store_table(nil), do: :ok
-  defp validate_store_table(table), do: Identifier.validate(table)
+  defp normalize_checkpoint_store(store) do
+    keys = [:connection, :table, :progress_table, :max_retries, :retry_backoff_ms, :batch]
+
+    with :ok <- validate_option_keys(store, keys, "option=checkpoint_store"),
+         {:ok, _connection} <- fetch_connection(store, "option=checkpoint_store.connection"),
+         :ok <- validate_store_table(store, :table),
+         :ok <- validate_store_table(store, :progress_table),
+         {:ok, max_retries, backoff} <- validate_retry_opts(store) do
+      {:ok, Keyword.merge(store, max_retries: max_retries, retry_backoff_ms: backoff)}
+    end
+  end
+
+  defp validate_store_table(store, key) do
+    case Keyword.fetch(store, key) do
+      :error -> :ok
+      {:ok, table} -> Identifier.validate(table)
+    end
+  end
 
   # Retry policy (spec §6/§7): `max_retries` is a non-negative integer (0 = halt-now,
   # opting out of retry); `retry_backoff_ms` is a positive integer. Defaults 5 / 1000 →
@@ -512,10 +588,13 @@ defmodule Replicant.Config do
     end
   end
 
-  defp fetch_connection(opts) do
+  defp fetch_connection(opts, shape) do
     case Keyword.get(opts, :connection) do
-      conn when is_list(conn) and conn != [] -> {:ok, conn}
-      _ -> {:error, :config_invalid}
+      [_ | _] = conn ->
+        if Keyword.keyword?(conn), do: {:ok, conn}, else: invalid_option(shape)
+
+      _bad ->
+        {:error, :config_invalid}
     end
   end
 

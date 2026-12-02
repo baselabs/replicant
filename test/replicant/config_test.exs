@@ -31,9 +31,10 @@ defmodule Replicant.ConfigTest do
   use ExUnit.Case, async: true
 
   alias Replicant.{Config, Error}
+  alias Replicant.Test.{BatchOnlySink, RecordingSink}
 
   test "receive silence timeout is opt-in" do
-    opts = base_opts() ++ [sink: StateMirrorPersisted]
+    opts = base_opts()
     assert {:ok, %{receive_timeout: :infinity}} = Config.validate(opts)
 
     assert {:ok, %{receive_timeout: :infinity}} =
@@ -126,15 +127,53 @@ defmodule Replicant.ConfigTest do
     publication: "orders_pub"
   ]
 
-  defp base_opts,
+  defp base_opts(sink \\ RecordingSink),
     do: [
       connection: [hostname: "h"],
       slot_name: "s",
       publication: "p",
-      sink: Replicant.Test.RecordingSink
+      sink: sink
     ]
 
   describe "validate/1" do
+    test "refuses unknown and misspelled options without including the key or value" do
+      for option <- [extra_setting: "caller input", max_inflight_lags: 1] do
+        assert {:error, %Error{reason: :config_invalid, shape: "option=unknown"} = error} =
+                 Config.validate([option | base_opts()])
+
+        assert Exception.message(error) ==
+                 "replicant error reason=config_invalid shape=option=unknown"
+      end
+    end
+
+    test "refuses duplicate known keys even when the first value is valid" do
+      opts = base_opts() ++ [origin: :none, origin: :any]
+
+      assert {:error, %Error{reason: :config_invalid, shape: "option=duplicate"}} =
+               Config.validate(opts)
+    end
+
+    test "refuses a list with a non-keyword entry" do
+      assert {:error, :config_invalid} = Config.validate(base_opts() ++ [:unexpected])
+    end
+
+    test "requires a boolean go_forward_only" do
+      for bad <- [nil, "true", 1, :disabled] do
+        assert {:error, %Error{reason: :config_invalid, shape: "option=go_forward_only"}} =
+                 Config.validate(base_opts() ++ [go_forward_only: bad])
+      end
+    end
+
+    test "requires keyword lists for source and checkpoint connections" do
+      assert {:error, %Error{reason: :config_invalid, shape: "option=connection"}} =
+               Config.validate(Keyword.put(base_opts(), :connection, [:unexpected]))
+
+      opts = base_opts() ++ [checkpoint_store: [connection: [:unexpected]]]
+      shape = "option=checkpoint_store.connection"
+
+      assert {:error, %Error{reason: :config_invalid, shape: ^shape}} = Config.validate(opts)
+    end
+
     test "accepts a well-formed config and normalises go_forward_only" do
       assert {:ok, cfg} = Config.validate(@base ++ [sink: StateMirrorPersisted])
       assert cfg.slot_name == "replicant_orders"
@@ -673,17 +712,9 @@ defmodule Replicant.ConfigTest do
       end
     end
 
-    test "spill without streaming's other keys still requires the streaming keyword" do
-      # spill lives UNDER streaming; a top-level :spill is not read (streaming absent → no spill)
-      assert {:ok, cfg} =
-               Config.validate(
-                 connection: [hostname: "h"],
-                 slot_name: "s",
-                 publication: "p",
-                 sink: Replicant.Test.RecordingSink
-               )
-
-      assert cfg.streaming == nil
+    test "rejects a misplaced top-level spill option" do
+      assert {:error, %Error{reason: :config_invalid, shape: "option=unknown"}} =
+               Config.validate(base_opts() ++ [spill: []])
     end
   end
 
@@ -707,6 +738,89 @@ defmodule Replicant.ConfigTest do
     @behaviour Replicant.Sink
     def checkpoint, do: {:ok, nil}
     def handle_transaction(_txn), do: {:ok, 0}
+  end
+
+  test "accepts every key in the start_link options table" do
+    assert {:docs_v1, _, _, _, _, _, docs} = Code.fetch_docs(Replicant)
+
+    assert {{:function, :start_link, 1}, _, _, %{"en" => start_doc}, _} =
+             List.keyfind(docs, {:function, :start_link, 1}, 0)
+
+    documented_keys =
+      ~r/^\| `:(\w+)` \|/m
+      |> Regex.scan(start_doc, capture: :all_but_first)
+      |> List.flatten()
+      |> Enum.sort()
+
+    pgoutput =
+      base_opts(BatchOnlySink) ++
+        [
+          decoder: :pgoutput,
+          origin: :none,
+          go_forward_only: true,
+          batch_delivery: [],
+          streaming: [spill: []],
+          max_inflight_lag: 4096,
+          receive_timeout: 800,
+          max_command_retries: 0,
+          messages: false,
+          failover: true
+        ]
+
+    pglogical =
+      Keyword.delete(base_opts(IncCfgSink), :publication) ++
+        [
+          decoder: :pglogical,
+          replication_sets: "orders",
+          snapshot: [mode: :incremental],
+          checkpoint_store: [connection: [hostname: "db"], batch: []]
+        ]
+
+    assert {:ok, _config} = Config.validate(pgoutput)
+    assert {:ok, _config} = Config.validate(pglogical)
+
+    supplied_keys =
+      (Keyword.keys(pgoutput) ++ Keyword.keys(pglogical))
+      |> Enum.uniq()
+      |> Enum.map(&Atom.to_string/1)
+      |> Enum.sort()
+
+    assert documented_keys == supplied_keys
+  end
+
+  test "rejects unknown keys in every Replicant-owned option group" do
+    for {opts, shape} <- [
+          {base_opts(IncCfgSink) ++ [snapshot: [mode: :incremental, chunk_row: 8]],
+           "option=snapshot"},
+          {base_opts() ++ [streaming: [max_concurrent_txn: 8]], "option=streaming"},
+          {base_opts() ++ [streaming: [spill: [max_spill_byte: 8]]], "option=streaming.spill"},
+          {base_opts(BatchOnlySink) ++ [batch_delivery: [max_span: 8]], "option=batch_delivery"},
+          {base_opts() ++ [checkpoint_store: [connection: [hostname: "db"], tables: "cp"]],
+           "option=checkpoint_store"},
+          {base_opts() ++ [checkpoint_store: [connection: [hostname: "db"], batch: [max_span: 8]]],
+           "option=checkpoint_store.batch"}
+        ] do
+      assert {:error, %Error{reason: :config_invalid, shape: ^shape}} = Config.validate(opts)
+    end
+  end
+
+  test "rejects duplicates and non-keyword entries in nested options" do
+    duplicate = [max_concurrent_txns: 8, max_concurrent_txns: 4]
+
+    assert {:error, %Error{reason: :config_invalid, shape: "option=duplicate"}} =
+             Config.validate(base_opts() ++ [streaming: duplicate])
+
+    assert {:error, %Error{reason: :config_invalid, shape: "option=streaming"}} =
+             Config.validate(base_opts() ++ [streaming: [{"max_concurrent_txns", 8}]])
+  end
+
+  test "rejects nil checkpoint table names instead of starting with nil identifiers" do
+    for key <- [:table, :progress_table] do
+      store = [{key, nil}, {:connection, [hostname: "db"]}]
+
+      assert {:error, :invalid_identifier} =
+               Config.validate(base_opts() ++ [checkpoint_store: store])
+    end
   end
 
   describe "snapshot: [mode: :incremental]" do
@@ -884,7 +998,7 @@ defmodule Replicant.ConfigTest do
     test "rejects the removed decoder at validation and names only the option" do
       opts =
         Keyword.delete(base_opts(), :publication) ++
-          [sink: StateMirrorPersisted, decoder: :wal2json, tables: [{"public", "orders"}]]
+          [decoder: :wal2json, tables: [{"public", "orders"}]]
 
       assert {:error, %Error{reason: :config_invalid, shape: "option=decoder"} = error} =
                Config.validate(opts)
@@ -896,15 +1010,14 @@ defmodule Replicant.ConfigTest do
     end
 
     test "decoder absent defaults to :pgoutput (the unchanged default path)" do
-      {:ok, cfg} = Config.validate(base_opts() ++ [sink: StateMirrorPersisted])
+      {:ok, cfg} = Config.validate(base_opts())
       assert cfg.decoder == :pgoutput
       assert cfg.publication == ["p"]
       assert cfg.replication_sets == nil
     end
 
     test "decoder: :pgoutput is explicit and equivalent" do
-      {:ok, cfg} =
-        Config.validate(base_opts() ++ [sink: StateMirrorPersisted, decoder: :pgoutput])
+      {:ok, cfg} = Config.validate(base_opts() ++ [decoder: :pgoutput])
 
       assert cfg.decoder == :pgoutput
     end
@@ -912,7 +1025,7 @@ defmodule Replicant.ConfigTest do
     test "unknown and malformed decoder choices name the option" do
       for bad <- [:test_decoding, "pglogical", 1, nil] do
         assert {:error, %Error{reason: :config_invalid, shape: "option=decoder"}} =
-                 Config.validate(base_opts() ++ [sink: StateMirrorPersisted, decoder: bad])
+                 Config.validate(base_opts() ++ [decoder: bad])
       end
     end
 
@@ -920,33 +1033,25 @@ defmodule Replicant.ConfigTest do
       {:ok, cfg} =
         Config.validate(
           Keyword.delete(base_opts(), :publication) ++
-            [sink: StateMirrorPersisted, decoder: :pglogical, replication_sets: "alpha"]
+            [decoder: :pglogical, replication_sets: "alpha"]
         )
 
       assert cfg.decoder == :pglogical
       assert cfg.replication_sets == ["alpha"]
       assert cfg.publication == nil
 
-      # missing table set
-      assert {:error, :config_invalid} =
-               Config.validate(
-                 Keyword.delete(base_opts(), :publication) ++
-                   [decoder: :pglogical, sink: StateMirrorPersisted]
-               )
+      missing_set = Keyword.delete(base_opts(), :publication) ++ [decoder: :pglogical]
+      assert {:error, :config_invalid} = Config.validate(missing_set)
 
-      # the pgoutput key alongside the pglogical decoder
-      assert {:error, :config_invalid} =
-               Config.validate(
-                 base_opts() ++
-                   [sink: StateMirrorPersisted, decoder: :pglogical, replication_sets: "alpha"]
-               )
+      both_sets = base_opts() ++ [decoder: :pglogical, replication_sets: "alpha"]
+      assert {:error, :config_invalid} = Config.validate(both_sets)
     end
 
     test "replication_sets accepts a validated list and rejects bad names (Critical Rule 2)" do
       {:ok, cfg} =
         Config.validate(
           Keyword.delete(base_opts(), :publication) ++
-            [sink: StateMirrorPersisted, decoder: :pglogical, replication_sets: ["alpha", "beta"]]
+            [decoder: :pglogical, replication_sets: ["alpha", "beta"]]
         )
 
       assert cfg.replication_sets == ["alpha", "beta"]
@@ -955,13 +1060,13 @@ defmodule Replicant.ConfigTest do
         assert {:error, :invalid_identifier} =
                  Config.validate(
                    Keyword.delete(base_opts(), :publication) ++
-                     [sink: StateMirrorPersisted, decoder: :pglogical, replication_sets: bad]
+                     [decoder: :pglogical, replication_sets: bad]
                  )
       end
     end
 
     test "removed decoder options are rejected for both supported decoders" do
-      pgoutput = base_opts() ++ [sink: StateMirrorPersisted]
+      pgoutput = base_opts()
 
       pglogical =
         Keyword.delete(pgoutput, :publication) ++
@@ -983,7 +1088,6 @@ defmodule Replicant.ConfigTest do
                Config.validate(
                  Keyword.delete(base_opts(), :publication) ++
                    [
-                     sink: StateMirrorPersisted,
                      decoder: :pglogical,
                      replication_sets: "alpha",
                      streaming: [max_concurrent_txns: 4]
@@ -996,7 +1100,6 @@ defmodule Replicant.ConfigTest do
                Config.validate(
                  Keyword.delete(base_opts(), :publication) ++
                    [
-                     sink: StateMirrorPersisted,
                      decoder: :pglogical,
                      replication_sets: "alpha",
                      messages: true
@@ -1009,7 +1112,6 @@ defmodule Replicant.ConfigTest do
                Config.validate(
                  Keyword.delete(base_opts(), :publication) ++
                    [
-                     sink: StateMirrorPersisted,
                      decoder: :pglogical,
                      replication_sets: "alpha",
                      failover: true

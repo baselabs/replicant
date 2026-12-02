@@ -10,6 +10,8 @@ defmodule Replicant do
   their display form.
   """
 
+  alias Replicant.{Config, Supervisor}
+
   @typedoc """
   A Postgres LSN as a single 64-bit integer `(file <<< 32) ||| offset`.
 
@@ -90,6 +92,10 @@ defmodule Replicant do
   Start a supervised change data capture pipeline. Replicant validates the
   options and checks the start intent before creating the pipeline.
 
+  Use a keyword list with the keys in the table below. Replicant refuses
+  unknown keys and duplicates, including in its nested option lists. Source
+  and checkpoint connection settings are Postgrex options.
+
   ## Options
 
   | Option | Default | Purpose |
@@ -101,9 +107,9 @@ defmodule Replicant do
   | `:sink` | Required | Module implementing the applicable `Replicant.Sink` callbacks. |
   | `:decoder` | `:pgoutput` | Selects `:pgoutput` or `:pglogical`. |
   | `:origin` | Decoder default | `:any` streams changes from every origin. `:none` streams locally originated changes. See [source decoders](decoders.md#filter-by-replication-origin) for defaults and source requirements. |
-  | `:go_forward_only` | `false` | Explicitly start a fresh state mirror with future changes. Mutually exclusive with a snapshot. |
+  | `:go_forward_only` | `false` | Set to `true` to start a fresh state mirror with future changes. Accepts only booleans. Mutually exclusive with a snapshot. |
   | `:snapshot` | `false` | `true` takes a point-in-time snapshot. `[mode: :incremental, chunk_rows: 1000, max_pending_chunks: 4]` enables resumable backfill. |
-  | `:checkpoint_store` | Off | Enables library-owned checkpoints. Supply `:connection`. Optional settings are `:table` (`replicant_checkpoints`), `:progress_table` (`replicant_snapshot_progress`), `:max_retries` (5), `:retry_backoff_ms` (1000) and `:batch`. |
+  | `:checkpoint_store` | Off | Enables library-owned checkpoints. Supply `:connection`. Optional settings are `:table` (`replicant_checkpoints`), `:progress_table` (`replicant_snapshot_progress`), `:max_retries` (5), `:retry_backoff_ms` (1000) and `:batch` (the same two settings as `:batch_delivery`). |
   | `:batch_delivery` | Off | Sink-owned atomic batches. The keyword list defaults to `max_transactions: 100` and `max_delay_ms: 1000`. |
   | `:streaming` | Off | pgoutput in-progress streaming. The keyword list defaults to `max_concurrent_txns: 64`. An optional `:spill` list accepts `:dir` (the `replicant_spill` subdirectory of the system temporary directory) and `:max_spill_bytes` (16 times `:max_inflight_lag`). |
   | `:max_inflight_lag` | 64 MiB | Budgets queued payload bytes and separately bounds retained transaction and batch payload. |
@@ -137,17 +143,17 @@ defmodule Replicant do
   server, a missing publication or an invalidated slot. See
   `Replicant.Telemetry` for the events.
   """
-  @spec start_link(keyword()) :: {:ok, pid()} | {:error, term()}
-  def start_link(opts) when is_list(opts) do
-    with {:ok, config} <- Replicant.Config.validate(opts),
-         :ok <- Replicant.Config.guard(config) do
-      Replicant.Supervisor.start_pipeline(config)
+  @spec start_link(term()) :: {:ok, pid()} | {:error, term()}
+  def start_link(opts) do
+    with {:ok, config} <- Config.validate(opts),
+         :ok <- Config.guard(config) do
+      Supervisor.start_pipeline(config)
     end
   end
 
   @doc "Stop a running pipeline by slot name (idempotent)."
   @spec stop(String.t()) :: :ok
   def stop(slot_name) when is_binary(slot_name) do
-    Replicant.Supervisor.stop_pipeline(slot_name)
+    Supervisor.stop_pipeline(slot_name)
   end
 end
