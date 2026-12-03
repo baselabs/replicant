@@ -109,7 +109,7 @@ defmodule Replicant.SnapshotColumnsUnitTest do
   end
 
   test "an omitted primary-key component downgrades to a whole-table window" do
-    pk = [["public", "orders", "public.orders", ["id", "part"], ["id", "part"]]]
+    pk = [["public", "orders", "public.orders", ["id", "part"], ["id", "part"], "d", nil]]
 
     cols = [
       [
@@ -128,9 +128,9 @@ defmodule Replicant.SnapshotColumnsUnitTest do
     assert [%{pk_raw: [], pk_quoted: [], col_quoted: ["part", "note"], row_filter: "(part > 2)"}] =
              Incremental.parse_pk_rows(pk, cols, all)
 
-    full_pk = [["public", "orders", "public.orders", ["part"], ["part"]]]
+    full_pk = [["public", "orders", "public.orders", ["part"], ["part"], "i", ["id", "note"]]]
 
-    assert [%{pk_raw: ["part"], pk_quoted: ["part"]}] =
+    assert [%{pk_raw: ["part"], pk_quoted: ["part"], identity_key: :unknown}] =
              Incremental.parse_pk_rows(full_pk, cols, all)
   end
 

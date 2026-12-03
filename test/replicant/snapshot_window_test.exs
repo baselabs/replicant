@@ -11,8 +11,8 @@ defmodule Replicant.SnapshotWindowTest do
     do: %Replicant.Change{op: :update, schema: "public", table: table, record: %{"id" => id}}
 
   # Same logical PK, DIFFERENT non-PK column value — two of these are distinct row
-  # IMAGES pre-chunk (keyed on {:record, record}) but collapse to one PK tuple after
-  # rebind_pk_raw. Used by the pre-chunk multiplicity tripwire.
+  # IMAGES pre-chunk but collapse to one PK tuple once the first chunk supplies
+  # the key columns. Used by the pre-chunk multiplicity tripwire.
   defp change_v(table, id, v),
     do: %Replicant.Change{
       op: :update,
@@ -47,6 +47,7 @@ defmodule Replicant.SnapshotWindowTest do
       schema: "public",
       table: table,
       pk_raw: ["id"],
+      identity_key: Keyword.get(opts, :identity_key, :primary_key),
       pk_canon: Enum.map(ids, &[&1]),
       changes: Enum.map(ids, &change(table, &1)),
       hw: hw,
@@ -171,8 +172,95 @@ defmodule Replicant.SnapshotWindowTest do
     assert Enum.map(kept, & &1.record["id"]) == [3]
   end
 
-  test "track_capped drop-tracks a PRE-CHUNK DELETE, then rebind_pk_raw normalizes it without crashing" do
-    # A DELETE tracked BEFORE the first chunk stores {:record, old_record}; add_chunk's rebind must
+  test "a pre-chunk DELETE matches its index identity without colliding with a primary key" do
+    chunk = indexed_chunk()
+    delete = %{delete_change("orders", 1) | old_record: %{"identity" => 2}}
+
+    {w, []} =
+      W.new(epoch: 1, drop_cap: 100, max_pending: 4)
+      |> W.open_window(chunk.qualified)
+      |> W.track_capped([delete])
+
+    {w, :ok} = W.add_chunk(w, chunk)
+    assert {:apply, kept, _chunk, _w} = W.pop_ready(W.set_frontier(w, 1, chunk.hw))
+    assert Enum.map(kept, & &1.record["id"]) == [2]
+  end
+
+  test "a PK-changing UPDATE matches the old index key and the new primary key" do
+    chunk = indexed_chunk()
+    w = W.new(epoch: 1, drop_cap: 100, max_pending: 4) |> W.open_window(chunk.qualified)
+    {w, :ok} = W.add_chunk(w, chunk)
+
+    update = %{change("orders", 2) | old_record: %{"identity" => 2}}
+    {w, []} = W.track_capped(w, [update])
+    assert {:apply, [], _chunk, _w} = W.pop_ready(W.set_frontier(w, 1, chunk.hw))
+  end
+
+  test "an UPDATE with unchanged index identity and no old image drops the old primary key" do
+    chunk = indexed_chunk()
+    w = W.new(epoch: 1, drop_cap: 100, max_pending: 4) |> W.open_window(chunk.qualified)
+    {w, :ok} = W.add_chunk(w, chunk)
+
+    update = %{change("orders", 3) | record: %{"id" => 3, "identity" => 2}}
+    {w, []} = W.track_capped(w, [update])
+    assert {:apply, kept, _chunk, _w} = W.pop_ready(W.set_frontier(w, 1, chunk.hw))
+    assert Enum.map(kept, & &1.record["id"]) == [2]
+  end
+
+  test "a missing key taints a keyed chunk whether the stream image arrives before or after it" do
+    chunk = indexed_chunk()
+    delete = %{delete_change("orders", 1) | old_record: %{}}
+    w = W.new(epoch: 1, drop_cap: 100, max_pending: 4) |> W.open_window(chunk.qualified)
+
+    {pre_chunk, []} = W.track_capped(w, [delete])
+    {pre_chunk, :ok} = W.add_chunk(pre_chunk, chunk)
+    {post_chunk, :ok} = W.add_chunk(w, chunk)
+    {post_chunk, [discarded]} = W.track_capped(post_chunk, [delete])
+    assert discarded == chunk.qualified
+
+    for window <- [pre_chunk, post_chunk] do
+      assert W.discarded?(window, chunk.qualified)
+      assert :none = W.pop_ready(W.set_frontier(window, 1, chunk.hw))
+    end
+  end
+
+  test "an UPDATE without an old image taints the chunk when its identity is unknown" do
+    chunk = %{indexed_chunk() | identity_key: :unknown}
+    w = W.new(epoch: 1, drop_cap: 100, max_pending: 4) |> W.open_window(chunk.qualified)
+    {w, :ok} = W.add_chunk(w, chunk)
+
+    {w, [discarded]} = W.track_capped(w, [change("orders", 3)])
+    assert discarded == chunk.qualified
+    assert :none = W.pop_ready(W.set_frontier(w, 1, chunk.hw))
+  end
+
+  test "binding a pre-chunk image still enforces the cap when it yields two keys" do
+    chunk = indexed_chunk()
+    update = %{change("orders", 3) | record: %{"id" => 3, "identity" => 2}}
+
+    {w, []} =
+      W.new(epoch: 1, drop_cap: 1, max_pending: 4)
+      |> W.open_window(chunk.qualified)
+      |> W.track_capped([update])
+
+    {w, :ok} = W.add_chunk(w, chunk)
+    assert W.discarded?(w, chunk.qualified)
+    assert :none = W.pop_ready(W.set_frontier(w, 1, chunk.hw))
+  end
+
+  defp indexed_chunk do
+    chunk = chunk("orders", [1, 2], 1_000, identity_key: ["identity"])
+
+    changes =
+      for {id, identity} <- [{1, 2}, {2, 9}] do
+        %{change("orders", id) | record: %{"id" => id, "identity" => identity}}
+      end
+
+    %{chunk | changes: changes}
+  end
+
+  test "track_capped drop-tracks a pre-chunk DELETE and binds it to the primary key" do
+    # A DELETE tracked BEFORE the first chunk stores its old image; add_chunk's rebind must
     # normalize it to a PK tuple. RED before the fix: the pre-chunk delete stored {:record, nil}
     # (record nil) → rebind → pk_tuple(nil, ["id"]) → BadMapError.
     {w, []} =
@@ -196,7 +284,7 @@ defmodule Replicant.SnapshotWindowTest do
 
     assert discarded == ["public.orders"]
 
-    # Phase 2 — once the first chunk supplies pk_raw, rebind_pk_raw normalizes the
+    # Phase 2 — once the first chunk supplies pk_raw, binding the metadata normalizes the
     # whole-record placeholders to PK tuples: the SAME id tracked twice collapses to ONE
     # entry. (RED if rebind did NOT normalize — tracked?/3 on [1] would be false, or the
     # extra same-id track would push the set to 3 entries and breach drop_cap 2.)

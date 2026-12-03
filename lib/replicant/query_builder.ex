@@ -474,18 +474,7 @@ defmodule Replicant.QueryBuilder do
   pagination only when ALL its columns are inside that published projection.
   """
   @spec pk_columns() :: String.t()
-  def pk_columns do
-    "SELECT p.schemaname, p.tablename, format('%I.%I', p.schemaname, p.tablename) AS qualified, " <>
-      "array_agg(a.attname ORDER BY k.ord) AS pk_raw, " <>
-      "array_agg(quote_ident(a.attname) ORDER BY k.ord) AS pk_quoted " <>
-      "FROM (SELECT DISTINCT schemaname, tablename FROM pg_publication_tables WHERE pubname = ANY($1)) p " <>
-      "JOIN pg_class c ON c.relname = p.tablename " <>
-      "JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = p.schemaname " <>
-      "JOIN pg_index i ON i.indrelid = c.oid AND i.indisprimary " <>
-      "JOIN LATERAL unnest(i.indkey) WITH ORDINALITY k(attnum, ord) ON true " <>
-      "JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum " <>
-      "GROUP BY p.schemaname, p.tablename"
-  end
+  def pk_columns, do: pk_columns_sql(publication_key_tables(), "")
 
   @doc """
   The 1.4.x census query: every non-dropped column of each table published by the
@@ -681,24 +670,57 @@ defmodule Replicant.QueryBuilder do
           {:ok, String.t()} | {:error, :invalid_identifier}
   def pk_columns_for(tables) when is_list(tables) and tables != [] do
     with :ok <- ensure_valid_pairs(tables) do
-      values = table_values(tables)
-
-      {:ok,
-       "SELECT n.nspname AS schemaname, c.relname AS tablename, " <>
-         "format('%I.%I', n.nspname, c.relname) AS qualified, " <>
-         "array_agg(a.attname ORDER BY k.ord) AS pk_raw, " <>
-         "array_agg(quote_ident(a.attname) ORDER BY k.ord) AS pk_quoted " <>
-         "FROM (VALUES #{values}) AS p0(nsp, rel) " <>
-         "JOIN pg_namespace n ON n.nspname = p0.nsp " <>
-         "JOIN pg_class c ON c.relname = p0.rel AND c.relnamespace = n.oid " <>
-         "JOIN pg_index i ON i.indrelid = c.oid AND i.indisprimary " <>
-         "JOIN LATERAL unnest(i.indkey) WITH ORDINALITY k(attnum, ord) ON true " <>
-         "JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum " <>
-         "GROUP BY n.nspname, c.relname"}
+      {:ok, pk_columns_sql(explicit_key_tables(tables), "")}
     end
   end
 
   def pk_columns_for(_other), do: {:error, :invalid_identifier}
+
+  @doc false
+  @spec snapshot_key_columns(:publications | [{String.t(), String.t()}]) ::
+          {:ok, String.t()} | {:error, :invalid_identifier}
+  def snapshot_key_columns(:publications),
+    do: {:ok, pk_columns_sql(publication_key_tables(), replica_identity_projection())}
+
+  def snapshot_key_columns(tables) when is_list(tables) and tables != [] do
+    with :ok <- ensure_valid_pairs(tables) do
+      {:ok, pk_columns_sql(explicit_key_tables(tables), replica_identity_projection())}
+    end
+  end
+
+  def snapshot_key_columns(_other), do: {:error, :invalid_identifier}
+
+  defp pk_columns_sql(table_source, extra_projection) do
+    "SELECT n.nspname AS schemaname, c.relname AS tablename, " <>
+      "format('%I.%I', n.nspname, c.relname) AS qualified, " <>
+      "array_agg(a.attname ORDER BY k.ord) AS pk_raw, " <>
+      "array_agg(quote_ident(a.attname) ORDER BY k.ord) AS pk_quoted" <>
+      extra_projection <>
+      " FROM #{table_source} " <>
+      "JOIN pg_namespace n ON n.nspname = p.schemaname " <>
+      "JOIN pg_class c ON c.relname = p.tablename AND c.relnamespace = n.oid " <>
+      "JOIN pg_index i ON i.indrelid = c.oid AND i.indisprimary " <>
+      "JOIN LATERAL unnest(i.indkey) WITH ORDINALITY k(attnum, ord) ON k.ord <= i.indnkeyatts " <>
+      "JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum " <>
+      "GROUP BY n.nspname, c.relname, c.oid, c.relreplident"
+  end
+
+  defp publication_key_tables do
+    "(SELECT DISTINCT schemaname, tablename FROM pg_publication_tables WHERE pubname = ANY($1)) p"
+  end
+
+  defp explicit_key_tables(tables), do: "(VALUES #{table_values(tables)}) AS p(schemaname, tablename)"
+
+  defp replica_identity_projection do
+    ", c.relreplident::text, CASE WHEN c.relreplident = 'i' THEN (" <>
+      "SELECT array_agg(ra.attname ORDER BY rk.ord) " <>
+      "FROM pg_index ri " <>
+      "JOIN LATERAL unnest(ri.indkey) WITH ORDINALITY rk(attnum, ord) ON rk.ord <= ri.indnkeyatts " <>
+      "JOIN pg_attribute ra ON ra.attrelid = c.oid AND ra.attnum = rk.attnum " <>
+      "AND NOT ra.attisdropped AND ra.attnotnull " <>
+      "WHERE ri.indrelid = c.oid AND ri.indisreplident AND ri.indisvalid " <>
+      "HAVING count(*) = max(ri.indnkeyatts)) END AS identity_raw"
+  end
 
   defp table_values(tables),
     do: Enum.map_join(tables, ", ", fn {schema, table} -> "('#{schema}','#{table}')" end)

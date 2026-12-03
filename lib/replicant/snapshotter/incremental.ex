@@ -68,6 +68,7 @@ defmodule Replicant.Snapshotter.Incremental do
           qualified: String.t(),
           pk_raw: [String.t()],
           pk_quoted: [String.t()],
+          identity_key: Replicant.SnapshotWindow.identity_key(),
           col_quoted: [String.t()],
           col_type_names: %{optional(String.t()) => String.t() | non_neg_integer()},
           row_filter: String.t() | nil
@@ -226,7 +227,8 @@ defmodule Replicant.Snapshotter.Incremental do
 
   # Fresh run: discover the snapshot table set + their PKs, build the token. pgoutput
   # discovers through the publication catalogs (`$1` binds); a plugin decoder's table
-  # list (ADR-0009 §8) is explicit — the `*_for` builders carry the same row shapes.
+  # list (ADR-0009 §8) is explicit. Both use the same PK and replica-identity
+  # catalog query because pglogical omits the identity mode from its relation frame.
   # Tables WITHOUT a PK come from the full table set minus the pk_columns result (spec
   # §6.4), queued LAST (their whole-table windows are the contention-sensitive ones).
   defp discover(db, args) do
@@ -248,13 +250,15 @@ defmodule Replicant.Snapshotter.Incremental do
   def discovery_queries(args) do
     case Map.get(args, :tables) do
       nil ->
-        case QueryBuilder.publication_tables(args.publication) do
-          {:ok, all_sql} -> {QueryBuilder.pk_columns(), all_sql, [args.publication]}
+        with {:ok, all_sql} <- QueryBuilder.publication_tables(args.publication),
+             {:ok, pk_sql} <- QueryBuilder.snapshot_key_columns(:publications) do
+          {pk_sql, all_sql, [args.publication]}
+        else
           {:error, reason} -> raise Error, reason: reason
         end
 
       tables ->
-        case QueryBuilder.pk_columns_for(tables) do
+        case QueryBuilder.snapshot_key_columns(tables) do
           {:ok, pk_sql} -> {pk_sql, nil, []}
           {:error, reason} -> raise Error, reason: reason
         end
@@ -267,8 +271,9 @@ defmodule Replicant.Snapshotter.Incremental do
     cols_by_q = Map.new(col_rows, &col_meta/1)
 
     with_pk =
-      Map.new(pk_rows, fn [schema, table, qualified, pk_raw, pk_quoted] ->
-        {qualified, keyed_ref(schema, table, qualified, pk_raw, pk_quoted, cols_by_q)}
+      Map.new(pk_rows, fn [schema, table, qualified, pk_raw, pk_quoted, mode, identity_raw] ->
+        {qualified,
+         keyed_ref(schema, table, qualified, {pk_raw, pk_quoted}, {mode, identity_raw}, cols_by_q)}
       end)
 
     {keyed, keyless} =
@@ -296,7 +301,7 @@ defmodule Replicant.Snapshotter.Incremental do
     {qualified, %{col_quoted: col_quoted, col_type_names: type_names, row_filter: row_filter}}
   end
 
-  defp keyed_ref(schema, table, qualified, pk_raw, pk_quoted, cols_by_q) do
+  defp keyed_ref(schema, table, qualified, {pk_raw, pk_quoted}, identity, cols_by_q) do
     cmeta = Map.get(cols_by_q, qualified, %{col_quoted: [], col_type_names: %{}, row_filter: nil})
 
     # INSERT-only publications can omit the PK. Never project its raw value for a
@@ -312,11 +317,24 @@ defmodule Replicant.Snapshotter.Incremental do
       qualified: qualified,
       pk_raw: pk_raw,
       pk_quoted: pk_quoted,
+      identity_key: identity_key(identity, pk_raw, cmeta.col_type_names),
       col_quoted: cmeta.col_quoted,
       col_type_names: cmeta.col_type_names,
       row_filter: cmeta.row_filter
     }
   end
+
+  defp identity_key({"d", _}, _pk_raw, _cols), do: :primary_key
+
+  defp identity_key({"i", [_ | _] = raw}, pk_raw, cols) do
+    cond do
+      Enum.all?(pk_raw, &(&1 in raw)) -> :primary_key
+      Enum.all?(raw, &Map.has_key?(cols, &1)) -> raw
+      true -> :unknown
+    end
+  end
+
+  defp identity_key(_identity, _pk_raw, _cols), do: :unknown
 
   defp keyless_ref(schema, table, qualified, cols_by_q) do
     cmeta = Map.get(cols_by_q, qualified, %{col_quoted: [], col_type_names: %{}, row_filter: nil})
@@ -327,6 +345,7 @@ defmodule Replicant.Snapshotter.Incremental do
       qualified: qualified,
       pk_raw: [],
       pk_quoted: [],
+      identity_key: :unknown,
       col_quoted: cmeta.col_quoted,
       col_type_names: cmeta.col_type_names,
       row_filter: cmeta.row_filter
@@ -473,6 +492,7 @@ defmodule Replicant.Snapshotter.Incremental do
       schema: table.schema,
       table: table.table,
       pk_raw: table.pk_raw,
+      identity_key: table.identity_key,
       pk_canon: pk_canon,
       changes: changes,
       hw: hw,
@@ -595,6 +615,7 @@ defmodule Replicant.Snapshotter.Incremental do
       schema: "",
       table: "",
       pk_raw: [],
+      identity_key: :unknown,
       pk_canon: [],
       changes: [],
       hw: 0,
@@ -795,6 +816,7 @@ defmodule Replicant.Snapshotter.Incremental do
       schema: table.schema,
       table: table.table,
       pk_raw: [],
+      identity_key: :unknown,
       pk_canon: [],
       changes: build_changes(table, {cols, rows}),
       hw: hw,

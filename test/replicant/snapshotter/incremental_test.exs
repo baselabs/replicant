@@ -24,7 +24,7 @@ defmodule Replicant.Snapshotter.IncrementalTest do
 
   test "parse_pk_rows/3 builds table_refs (full column list + type names) and sorts PK-less tables LAST" do
     pk_rows = [
-      ["public", "orders", "public.orders", ["id"], [~s("id")]]
+      ["public", "orders", "public.orders", ["id"], [~s("id")], "i", ["note"]]
     ]
 
     # table_columns/1 rows: every column, quoted names + atttypid (int4 = 23, text = 25).
@@ -52,6 +52,7 @@ defmodule Replicant.Snapshotter.IncrementalTest do
              %{
                qualified: "public.orders",
                pk_raw: ["id"],
+               identity_key: ["note"],
                col_quoted: [~s("id"), ~s("note")],
                col_type_names: %{"id" => "int4", "note" => "text"}
              },

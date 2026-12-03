@@ -218,7 +218,8 @@ defmodule Replicant.SnapshotColumnsTest do
     assert {:error, %Postgrex.Error{postgres: %{code: :invalid_column_reference}}} =
              Postgrex.query(ctx.db, "DELETE FROM #{ctx.table}", [])
 
-    pk_rows = Postgrex.query!(ctx.db, QueryBuilder.pk_columns(), [[hd(ctx.pubs)]]).rows
+    {:ok, sql} = QueryBuilder.snapshot_key_columns(:publications)
+    pk_rows = Postgrex.query!(ctx.db, sql, [[hd(ctx.pubs)]]).rows
     col_rows = columns(ctx, [hd(ctx.pubs)])
 
     refs =

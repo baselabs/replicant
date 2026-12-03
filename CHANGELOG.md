@@ -37,6 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with the pinned Elixir version.
 - Set the Quick, static and reference-example job timeouts to twice their
   measured green durations. The earlier ceilings left Quick about 16 seconds of margin.
+- Incremental snapshots suppress stale rows deleted or moved to a new primary
+  key during a chunk read, including tables with a separate replica-identity index.
 
 ## [4.0.0] - 2026-12-02
 

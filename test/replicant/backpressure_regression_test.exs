@@ -167,14 +167,14 @@ defmodule Replicant.BackpressureRegressionTest do
     refute state.halted
     assert state.asm.batch_bytes == 0
     assert state.asm.txn.byte_size == pressure_bytes
-    assert MapSet.size(state.window.tracking["public.t"].pks) == 0
+    assert MapSet.size(state.window.tracking["public.t"].keys) == 0
 
     GenServer.cast(pid, {:message, %Insert{relation_id: 1, tuple_data: {"2"}}, 0, self()})
     GenServer.cast(pid, {:message, %Commit{lsn: 200}, 0, self()})
 
     state = :sys.get_state(pid)
     assert state.asm.batch_bytes > 0
-    assert MapSet.size(state.window.tracking["public.t"].pks) == 1
+    assert MapSet.size(state.window.tracking["public.t"].keys) == 1
   end
 
   test "non-streamed transaction retains spill-enabled compatibility allowance", %{dir: dir} do

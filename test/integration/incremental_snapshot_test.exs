@@ -415,6 +415,101 @@ defmodule Replicant.IncrementalSnapshotTest do
     end
   end
 
+  for decoder <- [:pgoutput, :pglogical] do
+    @decoder decoder
+    @tag timeout: 120_000
+    if decoder == :pglogical do
+      @tag :pglogical
+    end
+
+    test "#{decoder} chunk omits old primary keys deleted or moved under USING INDEX",
+         %{ctrl: ctrl, slot: slot} do
+      if PG16.enabled?() do
+        setup_indexed_identity_table(ctrl, slot)
+        source = indexed_identity_source(ctrl, slot, @decoder)
+
+        assert {:ok, :ok} =
+                 Postgrex.transaction(
+                   ctrl,
+                   fn locker ->
+                     Postgrex.query!(locker, "SELECT pg_advisory_xact_lock(88417, 1)", [])
+                     start_incremental(slot, source, chunk_rows: 100)
+
+                     # PostgreSQL has acquired the SELECT's MVCC snapshot and started
+                     # evaluating its projection. Hold it there until the sink has
+                     # consumed the writer's WAL, before the reader can take HW.
+                     wait_for_identity_chunk_read(ctrl)
+                     write_identity_changes(ctrl)
+                     PG16.wait_until(fn -> stream_txn_count() == 1 end)
+                     :sys.get_state(Replicant.AssemblerServer.via(slot))
+
+                     :ok
+                   end,
+                   timeout: 45_000
+                 )
+
+        wait_backfill_complete(60_000)
+
+        assert [
+                 {:txn, _lsn, [10, 11]},
+                 {:chunk, "public.inc_identity", [8], _progress, true, false},
+                 {:chunk, _table, [], _completion, false, true}
+               ] = IncrementalSnapshotSink.ledger()
+      end
+    end
+  end
+
+  defp indexed_identity_source(_ctrl, _slot, :pgoutput), do: "inc_identity_pub"
+
+  defp indexed_identity_source(ctrl, slot, :pglogical) do
+    set = "inc_identity_set"
+    Postgrex.query!(ctrl, "SELECT pglogical.create_replication_set($1)", [set])
+
+    on_exit(fn ->
+      Replicant.stop(slot)
+      Postgrex.query!(ctrl, "SELECT pglogical.drop_replication_set($1)", [set])
+    end)
+
+    Postgrex.query!(
+      ctrl,
+      "SELECT pglogical.replication_set_add_table($1, 'inc_identity'::regclass)",
+      [set]
+    )
+
+    [decoder: :pglogical, replication_sets: [set]]
+  end
+
+  defp wait_for_identity_chunk_read(ctrl) do
+    PG16.wait_until(fn ->
+      Postgrex.query!(
+        ctrl,
+        """
+        SELECT EXISTS (
+          SELECT FROM pg_locks
+          WHERE locktype = 'advisory' AND classid = 88417
+            AND objid = 1 AND objsubid = 2 AND NOT granted
+        )
+        """,
+        []
+      ).rows == [[true]]
+    end)
+  end
+
+  defp write_identity_changes(ctrl) do
+    assert {:ok, :ok} =
+             Postgrex.transaction(ctrl, fn writer ->
+               for sql <- [
+                     "DELETE FROM inc_identity WHERE id = 5",
+                     "UPDATE inc_identity SET id = 10 WHERE id = 6",
+                     "UPDATE inc_identity SET id = 11, email = 'moved' WHERE id = 7"
+                   ] do
+                 assert %{num_rows: 1} = Postgrex.query!(writer, sql, [])
+               end
+
+               :ok
+             end)
+  end
+
   # ---------------------------------------------------------------------------
   # Test 4 (§12.4) — PK-less whole-table fallback: contended → bounded-attempt halt; quiescent → done.
   # ---------------------------------------------------------------------------
@@ -1111,7 +1206,10 @@ defmodule Replicant.IncrementalSnapshotTest do
     :telemetry.detach(resumed)
   end
 
-  defp start_incremental(slot, pub, snap_opts) do
+  defp start_incremental(slot, pub, snap_opts) when is_binary(pub),
+    do: start_incremental(slot, [publication: pub], snap_opts)
+
+  defp start_incremental(slot, source_options, snap_opts) do
     ref = make_ref()
     test_pid = self()
     active = {__MODULE__, :active, ref}
@@ -1133,11 +1231,12 @@ defmodule Replicant.IncrementalSnapshotTest do
 
     {:ok, _} =
       Replicant.start_link(
-        connection: PG16.pg_opts(),
-        slot_name: slot,
-        publication: pub,
-        sink: IncrementalSnapshotSink,
-        snapshot: [mode: :incremental] ++ snap_opts
+        [
+          connection: PG16.pg_opts(),
+          slot_name: slot,
+          sink: IncrementalSnapshotSink,
+          snapshot: [mode: :incremental] ++ snap_opts
+        ] ++ source_options
       )
 
     receive do
@@ -1397,6 +1496,68 @@ defmodule Replicant.IncrementalSnapshotTest do
     Postgrex.query!(
       c,
       "INSERT INTO #{table} (id, note) SELECT g, 'seed'||g FROM generate_series(1,#{rows}) g",
+      []
+    )
+  end
+
+  defp setup_indexed_identity_table(ctrl, slot) do
+    on_exit(fn ->
+      Replicant.stop(slot)
+      Postgrex.query!(ctrl, "DROP PUBLICATION IF EXISTS inc_identity_pub", [])
+      Postgrex.query!(ctrl, "DROP TABLE IF EXISTS inc_identity", [])
+      Postgrex.query!(ctrl, "DROP CAST IF EXISTS (inc_identity_marker AS text)", [])
+      Postgrex.query!(ctrl, "DROP FUNCTION IF EXISTS inc_identity_text(inc_identity_marker)", [])
+      Postgrex.query!(ctrl, "DROP TYPE IF EXISTS inc_identity_marker", [])
+    end)
+
+    Postgrex.query!(ctrl, "CREATE TYPE inc_identity_marker AS ENUM ('seed')", [])
+
+    # Snapshot SELECT uses the explicit ::text cast. WAL decoding uses the enum's
+    # normal output function, so only the SELECT waits on the lock.
+    Postgrex.query!(
+      ctrl,
+      """
+      CREATE FUNCTION inc_identity_text(inc_identity_marker) RETURNS text
+      LANGUAGE sql VOLATILE AS $$
+        SELECT format('%s', $1) FROM pg_advisory_xact_lock(88417, 1)
+      $$
+      """,
+      []
+    )
+
+    Postgrex.query!(
+      ctrl,
+      "CREATE CAST (inc_identity_marker AS text) WITH FUNCTION inc_identity_text(inc_identity_marker)",
+      []
+    )
+
+    reset_pub_table(ctrl, "inc_identity", "inc_identity_pub", """
+    inc_identity (
+      id int PRIMARY KEY,
+      email text NOT NULL,
+      region int NOT NULL,
+      marker inc_identity_marker NOT NULL
+    )
+    """)
+
+    Postgrex.query!(
+      ctrl,
+      "CREATE UNIQUE INDEX inc_identity_key ON inc_identity (email, region) INCLUDE (marker)",
+      []
+    )
+
+    Postgrex.query!(
+      ctrl,
+      "ALTER TABLE inc_identity REPLICA IDENTITY USING INDEX inc_identity_key",
+      []
+    )
+
+    Postgrex.query!(
+      ctrl,
+      """
+      INSERT INTO inc_identity
+      SELECT id, 'seed' || id, 1, 'seed'::inc_identity_marker FROM generate_series(5, 8) id
+      """,
       []
     )
   end

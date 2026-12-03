@@ -74,7 +74,10 @@ CREATE PUBLICATION orders_pub FOR TABLE orders (id, item, qty) WHERE (qty > 0);
 - **Keys.** Replicant adds no unpublished key columns. PostgreSQL rejects
   UPDATE and DELETE when the publication omits required identity columns.
   An INSERT-only projection can omit a key. Incremental backfill then uses
-  a whole-table window when the complete primary key is unavailable.
+  a whole-table window when the complete primary key is unavailable. A keyed
+  window can match a streamed change by a separate replica-identity index.
+  If the window cannot identify the affected row from the published columns,
+  it discards and rereads the chunk from durable progress.
 - **Empty projections.** A table with live columns and an empty published
   projection halts with `:snapshot_no_publishable_columns` and the table name.
   A zero-column or all-dropped table still produces an empty reset.
