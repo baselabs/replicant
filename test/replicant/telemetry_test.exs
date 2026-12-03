@@ -44,6 +44,7 @@ defmodule Replicant.TelemetryTest do
       assert disconnected.measurement.(%{}) == 1
 
       health = Map.fetch!(metrics, [:replicant, :connection, :health, :duration])
+
       assert %LastValue{
                measurement: :duration,
                unit: :millisecond,
