@@ -24,6 +24,7 @@
       "docs/adr/README.md",
       "documentation/how-to/recover.md",
       "documentation/how-to/reference-deployment.md",
+      "documentation/how-to/report-metrics.md",
       "documentation/how-to/upgrade.md",
       "documentation/topics/about/compatibility.md",
       "documentation/topics/about/decoders.md",

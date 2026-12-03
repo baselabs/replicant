@@ -105,7 +105,8 @@ SELECT commit_lsn FROM cdc_ledger;
   [snapshot coverage](documentation/topics/delivery/snapshot-coverage.md), and
   [source decoders](documentation/topics/about/decoders.md).
 - **How-to.** [Run a reference pipeline](documentation/how-to/reference-deployment.md),
-  [recover a stalled or halted pipeline](documentation/how-to/recover.md), and
+  [recover a stalled or halted pipeline](documentation/how-to/recover.md),
+  [report pipeline metrics](documentation/how-to/report-metrics.md), and
   [upgrade a source](documentation/how-to/upgrade.md).
 - **Reference.** [Modules and callbacks](https://hexdocs.pm/replicant/api-reference.html).
 

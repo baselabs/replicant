@@ -41,20 +41,6 @@ or reseed before resuming. Widening from `:none` to `:any` cannot replay
 changes the slot has already acknowledged past. Follow the
 [origin mode cutover steps](upgrade.md#change-the-replication-origin-mode).
 
-## Report pipeline metrics
-
-Add [Telemetry.Metrics](../topics/about/compatibility.md) to your
-application's Mix dependencies. For a local diagnostic, add
-`{Telemetry.Metrics.ConsoleReporter, metrics: Replicant.Telemetry.metrics()}`
-to your supervision tree before starting the pipeline. The console reporter
-prints each matching event to the terminal.
-
-For ongoing monitoring, pass the definitions from
-`Replicant.Telemetry.metrics/0` to your reporter. Counters count occurrences,
-including repeated watchdog checks and stall warnings. Summaries describe
-observations across events. Slot-tagged last values show the most recent
-sample and can stay there after the condition clears.
-
 ## Understand the retry budgets
 
 An established replication session halts on the first query error with a

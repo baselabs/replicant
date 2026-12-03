@@ -109,6 +109,7 @@ defmodule Replicant.MixProject do
         "documentation/topics/delivery/snapshot-coverage.md",
         "documentation/how-to/reference-deployment.md",
         "documentation/how-to/recover.md",
+        "documentation/how-to/report-metrics.md",
         "documentation/how-to/upgrade.md",
         "usage-rules.md",
         {"docs/adr/README.md", filename: "adr-index"},

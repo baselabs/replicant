@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Expose `Replicant.Telemetry.metrics/0` with default counters, summaries and
-  last values for pipeline events. See [reporter setup](documentation/how-to/recover.md#report-pipeline-metrics).
+  last values for pipeline events. See [reporter setup](documentation/how-to/report-metrics.md).
 
 ### Changed
 
