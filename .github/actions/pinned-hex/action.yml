@@ -15,6 +15,8 @@ runs:
       shell: bash
       env:
         HEX_VERSION: ${{ inputs.hex }}
+        MIX_ENV: 'test'
+        MIX_OS_CONCURRENCY_LOCK: "0" # Remove when pinned Elixir includes the Mix build-lock fix.
       run: |
         hex_dir=$(mktemp -d)
         trap 'rm -rf -- "$hex_dir"' EXIT

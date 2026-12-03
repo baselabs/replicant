@@ -28,9 +28,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5 # Green run 46873109441: BEAM setup and audits proxy 0m50s + 4m10s
     env:
-      GATE_CLASS: edit-computable
-      MIX_ENV: test
-      MIX_OS_CONCURRENCY_LOCK: "0" # Remove when pinned Elixir includes the Mix build-lock fix.
+      GATE_CLASS: 'edit-computable'
     outputs:
       elixir: ${{ steps.toolchain.outputs.elixir }}
       otp: ${{ steps.toolchain.outputs.otp }}
@@ -41,16 +39,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install the workflow parser on hosted runners when needed
-        run: |
-          if ! python3 -c 'import yaml' 2>/dev/null; then
-            sudo apt-get update -q
-            sudo apt-get install -y -q --no-install-recommends python3-yaml
-          fi
       - name: Check covering parity
         run: python3 scripts/covering_parity.py check
+      - name: Self-test the shared toolchain reader
+        run: scripts/toolchain.sh --self-test
       - uses: ./.github/actions/toolchain
         id: toolchain
+        with:
+          self-test: 'false'
       - name: Check the PostgreSQL lane declaration
         run: scripts/ci/postgres-lanes.sh > /dev/null
       - uses: ./.github/actions/beam

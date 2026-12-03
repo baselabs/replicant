@@ -63,8 +63,8 @@ setup = ["actions/checkout", "erlef/setup-beam"]
 
 [[ci_only]]
 job = "qualification/gate"
-step = "Install the workflow parser on hosted runners when needed"
-reason = "Installs an Ubuntu system package if the hosted runner's Python lacks PyYAML."
+step = "Test the shared toolchain reader"
+reason = "The gate runs the reader self-test directly, so it disables this conditional composite step."
 
 [[ci_only]]
 job = "qualification/gate"
@@ -85,11 +85,3 @@ reason = "Uses the Hex version exported by the workflow's toolchain step to prep
 job = "qualification/gate"
 step = "Export the PostgreSQL lane matrix"
 reason = "Publishes the validated lane declaration as GitHub Actions job outputs."
-
-[[ignore_env]]
-name = "MIX_ENV"
-reason = "Covering Mix commands declare the test environment explicitly. The other covering commands do not invoke Mix."
-
-[[ignore_env]]
-name = "MIX_OS_CONCURRENCY_LOCK"
-reason = "Covering Mix commands declare the lock setting explicitly. The other covering commands do not invoke Mix."

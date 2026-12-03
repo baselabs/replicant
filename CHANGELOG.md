@@ -28,10 +28,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   compiling Replicant or starting PostgreSQL. The covering parity check verifies
   their order. Qualification verifies live test receipts after the PostgreSQL
   matrix.
+- Check covering parity with Python's standard library. Qualification scopes
+  Mix settings to covering steps and the pinned Hex installer.
 
 ### Fixed
 
-- Disable the Mix build lock at job scope in CI to prevent intermittent hangs
+- Disable the Mix build lock in CI to prevent intermittent hangs
   with the pinned Elixir version.
 
 ## [4.0.0] - 2026-12-02

@@ -22,6 +22,7 @@ defmodule Replicant.PublishWorkflowTest do
   @pinned_hex_ref "./.github/actions/pinned-hex"
   @covering_check "python3 scripts/covering_parity.py check"
   @covering_gate "python3 scripts/covering_parity.py gate"
+  @toolchain_self_test "scripts/toolchain.sh --self-test"
   @example_audit "loadpaths --no-deps-check + deps.audit --path examples/replication_pipeline"
   @checkout "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
   @beam "erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124"
@@ -42,6 +43,8 @@ defmodule Replicant.PublishWorkflowTest do
   @runtime_file "${{ runner.temp }}/replicant-release-versions"
   @release_assets "${{ runner.temp }}/release-assets"
   @mix_lock "MIX_OS_CONCURRENCY_LOCK"
+  @test_mix_env %{"MIX_ENV" => "test", @mix_lock => "0"}
+  @gate_class_env %{"GATE_CLASS" => "edit-computable"}
   @repo_script ~r{(?<![\w./-])(?:\./)?((?:scripts|examples)/(?:[\w-]+/)*[\w.-]+\.(?:sh|exs|py))\b}
 
   test "all workflows enforce the exact toolchain, hosted runners, and no caches" do
@@ -470,12 +473,13 @@ defmodule Replicant.PublishWorkflowTest do
 
     gate_steps = [@covering_check, @covering_gate, @pinned_hex_ref, @edit_gates_ref]
 
-    for {workflow, expected_steps} <- [
-          {qualification, [@covering_check, @pinned_hex_ref, @edit_gates_ref]},
-          {quick, [@pinned_hex_ref, @covering_gate]}
+    for {workflow, expected_env, expected_steps} <- [
+          {qualification, @gate_class_env, [@covering_check, @pinned_hex_ref, @edit_gates_ref]},
+          {quick, Map.merge(@gate_class_env, @test_mix_env), [@pinned_hex_ref, @covering_gate]}
         ] do
       gate = workflow["jobs"]["gate"]
       refute gate["needs"]
+      assert gate["env"] == expected_env
       commands = Enum.map(gate["steps"], &(&1["run"] || &1["uses"]))
       assert Enum.filter(commands, &(&1 in gate_steps)) == expected_steps
       setup = Enum.find(gate["steps"], &(&1["uses"] == @pinned_hex_ref))
@@ -488,7 +492,7 @@ defmodule Replicant.PublishWorkflowTest do
     assert install["run"] =~ "hex_dir=$(mktemp -d)"
     assert install["run"] =~ ~S|trap 'rm -rf -- "$hex_dir"' EXIT|
     assert install["run"] =~ ~S|cd "$hex_dir"|
-    assert_hex_install!(install, "${{ inputs.hex }}")
+    assert_hex_install!(install, Map.put(@test_mix_env, "HEX_VERSION", "${{ inputs.hex }}"))
   end
 
   test "publish hands exact qualification provenance to keyless read-back" do
@@ -539,7 +543,7 @@ defmodule Replicant.PublishWorkflowTest do
   end
 
   defp assert_mix_job_environments!(workflow) do
-    # The covering parity declaration owns the edit gates' step environments.
+    # The gate contracts check each gate's environment separately.
     for {name, job} <- workflow["jobs"],
         not (name == "gate" and workflow["name"] in ["Quick", "Qualification"]),
         Enum.any?(job["steps"] || [], &step_runs_mix?(&1, MapSet.new())) do
@@ -730,6 +734,10 @@ defmodule Replicant.PublishWorkflowTest do
       Enum.any?(steps, &(&1["with"]["ref"] == @release_commit)) ->
         assert step["with"] == %{"path" => @runtime_file}
 
+      Enum.any?(steps, &(&1["run"] == @covering_check)) ->
+        assert Enum.at(steps, reader - 1)["run"] == @toolchain_self_test
+        assert step["with"] == %{"self-test" => "false"}
+
       Enum.any?(steps, &(&1["run"] == @covering_gate)) ->
         assert step["with"] == %{"self-test" => "false"}
 
@@ -754,7 +762,7 @@ defmodule Replicant.PublishWorkflowTest do
                  "name" => "Test the shared toolchain reader",
                  "if" => "inputs.self-test != 'false'",
                  "shell" => "bash",
-                 "run" => "scripts/toolchain.sh --self-test"
+                 "run" => @toolchain_self_test
                },
                %{
                  "name" => "Read the runtime versions",
@@ -876,7 +884,7 @@ defmodule Replicant.PublishWorkflowTest do
     assert runtime["uses"] == @beam_action_ref
     assert runtime["with"]["install-hex"] == "false"
     assert install_hex["working-directory"] == "${{ runner.temp }}"
-    assert_hex_install!(install_hex, "${{ steps.toolchain.outputs.hex }}")
+    assert_hex_install!(install_hex, %{"HEX_VERSION" => "${{ steps.toolchain.outputs.hex }}"})
 
     assert source == %{
              "uses" => @checkout,
@@ -926,8 +934,8 @@ defmodule Replicant.PublishWorkflowTest do
     %{"operation" => operation, "package" => "replicant", "package-directory" => "."}
   end
 
-  defp assert_hex_install!(step, version) do
-    assert step["env"] == %{"HEX_VERSION" => version}
+  defp assert_hex_install!(step, expected_env) do
+    assert step["env"] == expected_env
     assert step["run"] =~ @hex_version_url
     assert step["run"] =~ ~S|"$pin" == "$HEX_VERSION"|
     assert step["run"] =~ ~S|mix local.hex "$pin" --force|
