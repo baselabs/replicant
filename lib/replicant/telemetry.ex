@@ -99,7 +99,7 @@ defmodule Replicant.Telemetry do
   Counters count event occurrences. Summaries describe observed durations and sizes.
   Last values retain the most recent observation for a slot until another event updates it.
   Add `:telemetry_metrics` to the host application's dependencies before compiling Replicant.
-  See the [recovery guide](recover.html#report-pipeline-metrics) for reporter setup.
+  See [Report pipeline metrics](report-metrics.html) for reporter setup.
   """
   if Code.ensure_loaded?(Telemetry.Metrics) do
     alias Telemetry.Metrics
