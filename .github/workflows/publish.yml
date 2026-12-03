@@ -33,6 +33,8 @@ jobs:
     environment: publish
     runs-on: ubuntu-24.04
     timeout-minutes: 90 # no green run yet
+    env:
+      MIX_OS_CONCURRENCY_LOCK: "0" # Remove when pinned Elixir includes the Mix build-lock fix.
     permissions:
       contents: read
       actions: read
@@ -122,6 +124,8 @@ jobs:
     if: contains(fromJSON('["corepay","palermo-git"]'), github.actor) && contains(fromJSON('["corepay","palermo-git"]'), github.triggering_actor)
     runs-on: ubuntu-24.04
     timeout-minutes: 90 # no green run yet
+    env:
+      MIX_OS_CONCURRENCY_LOCK: "0" # Remove when pinned Elixir includes the Mix build-lock fix.
     permissions:
       contents: read
       actions: read

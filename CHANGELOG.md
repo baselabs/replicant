@@ -29,6 +29,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their order. Qualification verifies live test receipts after the PostgreSQL
   matrix.
 
+### Fixed
+
+- Disable the Mix build lock at job scope in CI to prevent intermittent hangs
+  with the pinned Elixir version.
+
 ## [4.0.0] - 2026-12-02
 
 ### Changed

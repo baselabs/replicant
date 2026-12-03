@@ -98,6 +98,7 @@ jobs:
       matrix: ${{ fromJSON(needs.gate.outputs.matrix) }}
     env:
       MIX_ENV: test
+      MIX_OS_CONCURRENCY_LOCK: "0" # Remove when pinned Elixir includes the Mix build-lock fix.
       # Throwaway container fixtures; no external service credentials.
       REPLICANT_TEST_URL: postgres://postgres:postgres@127.0.0.1:15432/replicant_test
       EXPECTED_PG_MAJOR: ${{ matrix.pg.expected_major }}
@@ -189,6 +190,8 @@ jobs:
     name: docs and package
     runs-on: ubuntu-24.04
     timeout-minutes: 5 # Green run 46559873910: docs and package 1m22s + 3m38s
+    env:
+      MIX_OS_CONCURRENCY_LOCK: "0" # Remove when pinned Elixir includes the Mix build-lock fix.
     permissions:
       contents: read
     steps:

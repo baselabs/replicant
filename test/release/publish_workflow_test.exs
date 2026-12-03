@@ -41,6 +41,8 @@ defmodule Replicant.PublishWorkflowTest do
   @workflow_revision "${{ github.workflow_sha }}"
   @runtime_file "${{ runner.temp }}/replicant-release-versions"
   @release_assets "${{ runner.temp }}/release-assets"
+  @mix_lock "MIX_OS_CONCURRENCY_LOCK"
+  @repo_script ~r{(?<![\w./-])(?:\./)?((?:scripts|examples)/(?:[\w-]+/)*[\w.-]+\.(?:sh|exs|py))\b}
 
   test "all workflows enforce the exact toolchain, hosted runners, and no caches" do
     paths = Path.wildcard(Path.join(@repo_root, ".github/workflows/*.{yml,yaml}"))
@@ -48,6 +50,18 @@ defmodule Replicant.PublishWorkflowTest do
 
     for path <- paths do
       assert_workflow!(read_yaml!(path))
+    end
+  end
+
+  test "a Mix job without the job-level build-lock setting is refused" do
+    workflow = read_yaml!(@qualification)
+    assert_mix_job_environments!(workflow)
+    assert get_in(workflow, ["jobs", "test", "env", @mix_lock]) == "0"
+
+    mutated = update_in(workflow, ["jobs", "test", "env"], &Map.delete(&1, @mix_lock))
+
+    assert_raise ExUnit.AssertionError, ~r/test must set MIX_OS_CONCURRENCY_LOCK/, fn ->
+      assert_mix_job_environments!(mutated)
     end
   end
 
@@ -517,10 +531,55 @@ defmodule Replicant.PublishWorkflowTest do
 
     for {_name, job} <- workflow["jobs"], do: assert_job_host!(job)
     assert_runtime_steps!(workflow)
+    assert_mix_job_environments!(workflow)
 
     assert_bash_shell!(workflow)
 
     for map <- maps, do: assert_action_pins!(map)
+  end
+
+  defp assert_mix_job_environments!(workflow) do
+    # The covering parity declaration owns the edit gates' step environments.
+    for {name, job} <- workflow["jobs"],
+        not (name == "gate" and workflow["name"] in ["Quick", "Qualification"]),
+        Enum.any?(job["steps"] || [], &step_runs_mix?(&1, MapSet.new())) do
+      assert get_in(job, ["env", @mix_lock]) == "0",
+             "#{name} must set #{@mix_lock} to \"0\" in job env"
+    end
+  end
+
+  # The pinned BEAM action installs Rebar via Mix. The shared Hex action uses Mix
+  # for qualification, upload and read-back, including outside a Mix project.
+  defp step_runs_mix?(%{"uses" => action}, _seen) when action in [@beam_action_ref, @hex_action],
+    do: true
+
+  defp step_runs_mix?(%{"uses" => "./.github/actions/" <> _ = action}, seen) do
+    if MapSet.member?(seen, action) do
+      false
+    else
+      paths = Path.wildcard(Path.join([@repo_root, action, "action.{yml,yaml}"]))
+      seen = MapSet.put(seen, action)
+
+      Enum.any?(paths, fn path ->
+        action = read_yaml!(path)
+        Enum.any?(get_in(action, ["runs", "steps"]) || [], &step_runs_mix?(&1, seen))
+      end)
+    end
+  end
+
+  defp step_runs_mix?(step, seen), do: script_runs_mix?(step["run"] || "", seen)
+
+  defp script_runs_mix?(source, seen) do
+    source = Regex.replace(~r/^\s*#.*$/m, source, "")
+
+    source =~ ~r/(?:^|[\s(;&|])mix[ \t]+|["']mix["']/m or
+      source == @covering_gate or
+      Enum.any?(Regex.scan(@repo_script, source), fn [_match, script] ->
+        path = Path.join(@repo_root, script)
+
+        not MapSet.member?(seen, script) and File.regular?(path) and
+          script_runs_mix?(File.read!(path), MapSet.put(seen, script))
+      end)
   end
 
   # A bare run: is `bash -e` without pipefail; the workflow default is `bash -eo pipefail`.
