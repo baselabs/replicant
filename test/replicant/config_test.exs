@@ -352,6 +352,42 @@ defmodule Replicant.ConfigTest do
       assert cfg.snapshot == true
     end
 
+    test "normalizes a bounded reader count to point-in-time snapshot intent" do
+      for count <- [1, 3, 16] do
+        opts = @base ++ [sink: SnapshotCapableEmpty, snapshot: [readers: count]]
+        assert {:ok, %{snapshot: [readers: ^count]} = cfg} = Config.validate(opts)
+        assert :ok = Config.guard(cfg)
+        refute Replicant.Connection.incremental?(cfg)
+      end
+    end
+
+    test "rejects invalid reader counts and unknown point-in-time settings" do
+      for count <- [0, -1, 17, 1.0, "3", nil] do
+        opts = @base ++ [sink: SnapshotCapableEmpty, snapshot: [readers: count]]
+
+        assert {:error, %Error{reason: :config_invalid, shape: "option=snapshot.readers"}} =
+                 Config.validate(opts)
+      end
+
+      opts = @base ++ [sink: SnapshotCapableEmpty, snapshot: [readers: 3, unknown: 1]]
+      assert {:error, %Error{reason: :config_invalid, shape: "option=snapshot"}} =
+               Config.validate(opts)
+
+      opts = @base ++ [sink: SnapshotCapableEmpty, snapshot: [readers: 3, readers: 4]]
+      assert {:error, %Error{reason: :config_invalid, shape: "option=duplicate"}} =
+               Config.validate(opts)
+    end
+
+    test "rejects readers in incremental mode" do
+      opts = @base ++ [sink: SnapshotCapableEmpty, snapshot: [readers: 3, mode: :incremental]]
+
+      assert {:error,
+              %Error{
+                reason: :config_invalid,
+                shape: "option=snapshot.readers requires point-in-time mode"
+              }} = Config.validate(opts)
+    end
+
     test "snapshot: true satisfies the go-forward guard for an empty state-mirror sink" do
       {:ok, cfg} = Config.validate(@base ++ [sink: SnapshotCapableEmpty, snapshot: true])
       assert :ok = Config.guard(cfg)

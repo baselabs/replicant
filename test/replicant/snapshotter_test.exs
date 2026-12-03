@@ -7,6 +7,86 @@ defmodule Replicant.SnapshotterTest do
 
   alias Replicant.Snapshotter
 
+  defmodule BatchSink do
+    @moduledoc false
+
+    def handle_snapshot(changes, context) do
+      ids = Enum.map(changes, & &1.record["id"])
+      send(Process.get(:snapshot_test), {:batch, ids, context})
+      :ok
+    end
+  end
+
+  test "orders tables by descending size and breaks ties by qualified name" do
+    first = ["public", "large", "public.large"]
+    second = ["a", "tie", "a.tie"]
+    third = ["b", "tie", "b.tie"]
+    last = ["public", "empty", "public.empty"]
+    sizes = %{"public.large" => 32_768, "a.tie" => 8192, "b.tie" => 8192, "public.empty" => 0}
+
+    assert Snapshotter.order_tables([last, third, second, first], sizes) ==
+             [first, second, third, last]
+  end
+
+  test "preserves cursor order and first markers, then waits for reader exit" do
+    parent = self()
+    attempt = make_ref()
+
+    coordinator =
+      Task.async(fn ->
+        Process.put(:snapshot_test, parent)
+        coordinator = self()
+
+        produce = fn -> deliver_fixture(coordinator, parent, attempt) end
+        {reader, monitor} = :erlang.spawn_opt(produce, [:link, :monitor])
+
+        Snapshotter.collect_batches([], %{reader => monitor}, attempt, {BatchSink, 42}, 0)
+      end)
+
+    assert_receive {:batch, [9, 3], %{table: "public.rows", first_for_table?: true} = context}
+    assert context.snapshot_lsn == 42
+    assert_receive {:batch, [5], %{table: "public.rows", first_for_table?: false}}
+    assert_receive {:batch, [], %{table: "public.empty", first_for_table?: true}}
+    assert_receive {:reader_drained, reader}
+    refute_received {:batch, _, _}
+    assert Task.yield(coordinator, 0) == nil
+
+    send(reader, :close)
+    assert Task.await(coordinator) == {:ok, 3}
+  end
+
+  defp deliver_fixture(coordinator, parent, attempt) do
+    stale = {[], "public.stale", true}
+    send(coordinator, {:snapshot_reader, make_ref(), self(), stale})
+    send(coordinator, {:snapshot_reader, attempt, parent, stale})
+
+    deliver = fn changes, table, first? ->
+      send(coordinator, {:snapshot_reader, attempt, self(), {changes, table, first?}})
+
+      receive do
+        {:snapshot_ack, ^attempt} -> :ok
+      end
+    end
+
+    table = %{
+      schema: "public",
+      table: "rows",
+      qualified_display: "public.rows",
+      col_raw: ["id"],
+      type_names: ["int4"]
+    }
+
+    pages = [%Postgrex.Result{rows: [["9"], ["3"]]}, %Postgrex.Result{rows: [["5"]]}]
+    Snapshotter.deliver_rows(pages, table, deliver)
+    empty = %{table | table: "empty", qualified_display: "public.empty"}
+    Snapshotter.deliver_rows([%Postgrex.Result{rows: []}], empty, deliver)
+    send(parent, {:reader_drained, self()})
+
+    receive do
+      :close -> :ok
+    end
+  end
+
   describe "build_change/5 (spec §6.2, §2 convergence)" do
     test "casts ::text values through the stream's path to a string-keyed %Change{op: :snapshot}" do
       # Values arrive as TEXT (the ::text projection); build_change casts them.

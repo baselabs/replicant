@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Read tables in parallel from one exported point-in-time snapshot with
+  `snapshot: [readers: n]`. See [snapshot coverage and resume](documentation/topics/delivery/snapshot-coverage.md).
 - Expose `Replicant.Telemetry.metrics/0` with default counters, summaries and
   last values for pipeline events. See [reporter setup](documentation/how-to/report-metrics.md).
 

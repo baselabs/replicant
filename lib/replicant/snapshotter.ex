@@ -4,20 +4,19 @@
 
 defmodule Replicant.Snapshotter do
   @moduledoc """
-  Reads a consistent snapshot of the publication's tables (spec §4) on its own normal
-  Postgrex connection, at the LSN a durable slot exported via `EXPORT_SNAPSHOT`, and
-  pushes the rows to the sink as `%Change{op: :snapshot}` batches — then durably sets the
-  sink checkpoint to the snapshot's consistent point (the handoff commit). Spawned and
-  LINKED to `Replicant.Connection`, which holds the exported snapshot valid by staying
-  idle (proven safe past `wal_sender_timeout`, spec §11). The link binds the snapshotter's
-  lifetime to the pipeline: a Connection/pipeline teardown mid-snapshot tears the
-  snapshotter down with it, so an orphan can never mutate the sink after the pipeline is
-  gone. Graceful completion exits `:normal` (which never propagates over the link), so the
-  `{:snapshot_done, lsn}` / `{:snapshot_failed, err}` messages still drive the handoff.
+  Coordinates point-in-time snapshot reads and delivers table-scoped batches to
+  the sink. Each reader imports the snapshot exported by the durable slot. The
+  replication connection stays idle to keep that export valid until handoff.
+
+  Discovery validates all projections before readers start. Readers scan one
+  table at a time, largest first, and wait for the coordinator to acknowledge
+  each batch before fetching again. The coordinator calls the sink serially.
+  Each reader has at most 1,000 rows in flight, for up to `readers * 1_000` rows
+  across the readers. The bound counts rows, independent of their byte size.
 
   Both snapshot modes project only published columns, in physical column order:
   pgoutput uses `pg_publication_tables.attnames` on PostgreSQL 15+, pglogical uses
-  `set_att_list`. Both readers apply
+  `set_att_list`. Both modes apply
   server row filters too: pgoutput ORs INSERT predicates (an unfiltered INSERT
   publication wins);
   pglogical ANDs its non-NULL set filters, matching its 2.4.8 output plugin. Conflicting lists
@@ -27,14 +26,14 @@ defmodule Replicant.Snapshotter do
   A Postgrex query/cursor fault — raised OR returned — can embed row/column values in its
   message. Every fault is scrubbed to a value-free `%Replicant.Error{reason:
   :snapshot_failed}` (only a structural module name kept) before the Connection is told.
-  On success it sends `{:snapshot_done, consistent_point}`; on any fault
-  `{:snapshot_failed, %Error{}}`. It reads on a SEPARATE connection, so it never blocks
-  the Connection's keepalive path.
+  On success it sends `{:snapshot_done, consistent_point}` after every reader
+  has closed its transaction. On failure it sends `{:snapshot_failed, %Error{}}`.
+  The coordinator is linked to the replication connection, and readers are
+  linked to the coordinator. Pipeline teardown also ends their work.
 
   ## Source-side cost
-  The consistent-snapshot read holds a single long-running `REPEATABLE READ` transaction
-  open for the whole backfill (a slow sink extends it), which pins `xmin` on the source
-  and defers VACUUM there until the snapshot completes.
+  Long-running repeatable read transactions pin `xmin` and can delay VACUUM.
+  A slow sink extends that window through batch backpressure.
   """
 
   alias Replicant.{Casting.Types, Change, Decoder.OidDatabase, Error, QueryBuilder, Telemetry}
@@ -46,9 +45,10 @@ defmodule Replicant.Snapshotter do
           required(:snapshot_name) => String.t(),
           required(:consistent_point) => Replicant.lsn(),
           required(:connection) => keyword(),
-          required(:publication) => [String.t()],
+          required(:publication) => [String.t()] | nil,
           required(:sink) => module(),
           required(:reply_to) => pid(),
+          optional(:readers) => pos_integer(),
           optional(:mode) => :sink_owned | :lib,
           optional(:tables) => [{String.t(), String.t()}] | nil,
           optional(:replication_sets) => [String.t()] | nil,
@@ -64,7 +64,7 @@ defmodule Replicant.Snapshotter do
   def run(%{reply_to: reply_to, consistent_point: cp} = args) do
     Telemetry.event([:replicant, :snapshot, :started], %{}, %{commit_lsn: cp})
 
-    case snapshot(args) do
+    case value_free(fn -> snapshot(args) end) do
       {:ok, lsn} ->
         send(reply_to, {:snapshot_done, lsn})
 
@@ -76,80 +76,203 @@ defmodule Replicant.Snapshotter do
     :ok
   end
 
-  # The whole snapshot runs inside the value-free boundary (scrub raises AND catches).
-  defp snapshot(args) do
-    do_snapshot(args)
+  # Scrub faults before an error crosses the reader or coordinator boundary.
+  defp value_free(fun) do
+    fun.()
   rescue
     e -> {:error, snapshot_error(e)}
   catch
     _kind, _reason -> {:error, %Error{reason: :snapshot_failed}}
   end
 
-  defp do_snapshot(%{snapshot_name: name} = args) do
+  defp snapshot(args) do
     start_mono = System.monotonic_time(:millisecond)
-    mode = Map.get(args, :mode, :sink_owned)
 
-    case QueryBuilder.set_transaction_snapshot(name) do
-      {:ok, set_snapshot_sql} ->
-        run_snapshot_txn(
-          args,
-          set_snapshot_sql,
-          start_mono,
-          mode
-        )
-
-      {:error, reason} ->
-        {:error, snapshot_error(reason)}
+    with {:ok, sql} <- QueryBuilder.set_transaction_snapshot(args.snapshot_name),
+         {:ok, tables} <-
+           with_imported_snapshot(args.connection, sql, &discover_tables(&1, args)),
+         {:ok, total} <- read_tables(tables, args, sql) do
+      mode = Map.get(args, :mode, :sink_owned)
+      complete(args.sink, args.consistent_point, total, start_mono, mode)
+    else
+      {:error, %Error{} = error} -> {:error, error}
+      {:error, reason} -> {:error, snapshot_error(reason)}
     end
   end
 
-  defp run_snapshot_txn(
-         %{connection: conn_opts, sink: sink, consistent_point: cp} = args,
-         set_snapshot_sql,
-         start_mono,
-         mode
-       ) do
-    # Library control opts win (Keyword.merge, second wins): this reader issues strictly
-    # serial queries on a single pooled conn (parity with the store + connection merges).
-    {:ok, db} = Postgrex.start_link(Keyword.merge(conn_opts, pool_size: 1))
+  defp with_imported_snapshot(conn_opts, sql, fun) do
+    # Each importer owns an unnamed pool with one connection. Source routing,
+    # authentication, and session parameters still come from the caller.
+    opts = conn_opts |> Keyword.delete(:name) |> Keyword.put(:pool_size, 1)
+    {:ok, db} = Postgrex.start_link(opts)
 
     try do
       result =
         Postgrex.transaction(
           db,
-          fn c ->
-            Postgrex.query!(c, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", [])
-            Postgrex.query!(c, set_snapshot_sql, [])
-
-            # One row per snapshot table: [schema, table, qualified, col_raw,
-            # col_quoted, col_type_oids, row_filter]. The column metadata (names + OIDs) lets the
-            # v1 scan project <col>::text and cast each value through the stream's path.
-            tables = table_columns(c, args)
-
-            Enum.reduce(tables, 0, fn [
-                                        schema,
-                                        table,
-                                        qualified,
-                                        col_raw,
-                                        col_quoted,
-                                        col_type_oids,
-                                        row_filter
-                                      ],
-                                      acc ->
-              cols = {col_raw, col_quoted, col_type_oids, row_filter}
-              acc + copy_table(c, sink, cp, schema, table, qualified, cols)
-            end)
+          fn conn ->
+            Postgrex.query!(conn, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY", [])
+            Postgrex.query!(conn, sql, [])
+            fun.(conn)
           end,
           timeout: :infinity
         )
 
       case result do
-        {:ok, total} -> complete(sink, cp, total, start_mono, mode)
+        {:ok, value} -> {:ok, value}
         {:error, reason} -> {:error, snapshot_error(reason)}
       end
     after
       GenServer.stop(db)
     end
+  end
+
+  defp discover_tables(conn, args) do
+    tables = table_columns(conn, args)
+    names = Enum.map(tables, fn [_, _, qualified | _] -> qualified end)
+
+    # Heap size reflects current storage even before ANALYZE updates relpages.
+    # Qualified names are catalog-quoted and passed as data.
+    sql = """
+    SELECT qualified, COALESCE(pg_relation_size(qualified::regclass), 0)
+    FROM unnest($1::text[]) AS names(qualified)
+    """
+
+    %Postgrex.Result{rows: rows} = Postgrex.query!(conn, sql, [names])
+    sizes = Map.new(rows, fn [qualified, bytes] -> {qualified, bytes} end)
+    order_tables(tables, sizes)
+  end
+
+  @doc false
+  @spec order_tables([[term()]], %{String.t() => non_neg_integer()}) :: [[term()]]
+  def order_tables(tables, sizes) do
+    Enum.sort_by(tables, fn [_, _, qualified | _] ->
+      {-Map.fetch!(sizes, qualified), qualified}
+    end)
+  end
+
+  defp read_tables([], _args, _sql), do: {:ok, 0}
+
+  defp read_tables(tables, args, sql) do
+    coordinator = self()
+    attempt = make_ref()
+    conn_opts = args.connection
+    reader_count = Map.get(args, :readers, 1)
+
+    readers =
+      Map.new(1..reader_count, fn _ ->
+        read = fn -> read_snapshot(conn_opts, sql, coordinator, attempt) end
+        :erlang.spawn_opt(read, [:link, :monitor])
+      end)
+
+    sink = {args.sink, args.consistent_point}
+
+    case value_free(fn -> collect_batches(tables, readers, attempt, sink, 0) end) do
+      {:ok, _total} = done ->
+        done
+
+      {:error, _error} = failed ->
+        stop_readers(readers)
+        failed
+    end
+  end
+
+  # Leave exit trapping off during delivery so exporter teardown interrupts a
+  # blocked sink. Once only cleanup remains, stop readers with their links intact
+  # so a coordinator kill can still reach every reader.
+  defp stop_readers(readers) do
+    Process.flag(:trap_exit, true)
+
+    stopping =
+      Enum.map(readers, fn {pid, ref} ->
+        Process.demonitor(ref, [:flush])
+        stopped = Process.monitor(pid)
+        Process.exit(pid, :shutdown)
+        stopped
+      end)
+
+    Enum.each(stopping, fn ref ->
+      receive do
+        {:DOWN, ^ref, :process, _, _} -> :ok
+      end
+    end)
+  end
+
+  defp read_snapshot(conn_opts, sql, coordinator, attempt) do
+    result =
+      value_free(fn ->
+        with_imported_snapshot(conn_opts, sql, &read_next_table(&1, coordinator, attempt))
+      end)
+
+    case result do
+      {:ok, :done} -> :ok
+      {:error, error} -> send(coordinator, {:snapshot_reader, attempt, self(), {:error, error}})
+    end
+  end
+
+  defp read_next_table(conn, coordinator, attempt) do
+    send(coordinator, {:snapshot_reader, attempt, self(), :ready})
+
+    receive do
+      {:snapshot_table, ^attempt, table} ->
+        copy_table(conn, table, &send_batch(coordinator, attempt, &1, &2, &3))
+        read_next_table(conn, coordinator, attempt)
+
+      {:snapshot_finish, ^attempt} ->
+        :done
+    end
+  end
+
+  defp send_batch(coordinator, attempt, changes, table, first?) do
+    send(coordinator, {:snapshot_reader, attempt, self(), {changes, table, first?}})
+
+    receive do
+      {:snapshot_ack, ^attempt} -> :ok
+    end
+  end
+
+  @doc false
+  @spec collect_batches(
+          [[term()]],
+          %{pid() => reference()},
+          reference(),
+          {module(), Replicant.lsn()},
+          non_neg_integer()
+        ) :: {:ok, non_neg_integer()} | {:error, Error.t()}
+  def collect_batches([], readers, _attempt, _sink, total) when map_size(readers) == 0,
+    do: {:ok, total}
+
+  def collect_batches(tables, readers, attempt, sink, total) do
+    receive do
+      {:snapshot_reader, ^attempt, pid, :ready} when is_map_key(readers, pid) ->
+        remaining = assign_table(pid, attempt, tables)
+        collect_batches(remaining, readers, attempt, sink, total)
+
+      {:snapshot_reader, ^attempt, pid, {changes, table, first?}} when is_map_key(readers, pid) ->
+        with :ok <- dispatch_batch(sink, changes, table, first?) do
+          send(pid, {:snapshot_ack, attempt})
+          collect_batches(tables, readers, attempt, sink, total + length(changes))
+        end
+
+      {:snapshot_reader, ^attempt, pid, {:error, error}} when is_map_key(readers, pid) ->
+        {:error, error}
+
+      {:snapshot_reader, _, _, _} ->
+        collect_batches(tables, readers, attempt, sink, total)
+
+      {:DOWN, ref, :process, pid, :normal} when :erlang.map_get(pid, readers) == ref ->
+        collect_batches(tables, Map.delete(readers, pid), attempt, sink, total)
+    end
+  end
+
+  defp assign_table(pid, attempt, [table | rest]) do
+    send(pid, {:snapshot_table, attempt, table})
+    rest
+  end
+
+  defp assign_table(pid, attempt, []) do
+    send(pid, {:snapshot_finish, attempt})
+    []
   end
 
   @doc false
@@ -163,7 +286,7 @@ defmodule Replicant.Snapshotter do
   @spec validate_columns!([[term()]]) :: [[term()]]
   def validate_columns!(rows) do
     # The query emits one row per distinct effective projection. Validate the WHOLE
-    # result before either reader can scan a table or call a sink. Never union lists.
+    # result before a snapshot scan or sink delivery. Never union lists.
     _seen =
       Enum.reduce(rows, MapSet.new(), fn [_, _, qualified, raw, _, _, _], seen ->
         if is_nil(raw),
@@ -200,19 +323,10 @@ defmodule Replicant.Snapshotter do
     end
   end
 
-  # Stream one table's rows via a server-side cursor (bounded memory), delivering each
-  # non-empty batch to the sink. Guarantees >= 1 dispatch per table (an empty one with
-  # first_for_table? = true when the table has no rows), so the sink's per-table reset
-  # always fires (redo-safety, spec §6.1). `cols` carries the parallel `{col_raw, col_quoted,
-  # col_type_oids}` arrays plus the server-rendered row filter from `table_columns/2` (same `attnum` order).
   defp copy_table(
-         c,
-         sink,
-         cp,
-         schema,
-         table,
-         qualified,
-         {col_raw, col_quoted, col_type_oids, row_filter}
+         conn,
+         [schema, table, qualified, col_raw, col_quoted, col_type_oids, row_filter],
+         deliver
        ) do
     tbl = %{
       schema: schema,
@@ -223,7 +337,7 @@ defmodule Replicant.Snapshotter do
     }
 
     sql = QueryBuilder.keyless_scan(qualified, col_quoted, row_filter)
-    scan_table(c, sink, cp, tbl, sql)
+    scan_table(conn, tbl, sql, deliver)
   end
 
   # Every column is projected as `<col>::text AS <col>` (the `sql` from
@@ -234,45 +348,43 @@ defmodule Replicant.Snapshotter do
   # Postgrex's native decode, e.g. NaiveDateTime for a `timestamp` where the stream casts
   # DateTime). `col_quoted` is server-quoted (`table_columns/2`'s `quote_ident`), never raw
   # — Critical Rule 2 (the `format('%I')` precedent), so the projection is injection-safe.
-  defp scan_table(c, sink, cp, tbl, sql) do
-    stream = Postgrex.stream(c, sql, [], max_rows: @batch)
-
-    {dispatched?, count} =
-      Enum.reduce(stream, {false, 0}, fn %Postgrex.Result{rows: rows}, acc ->
-        scan_batch(c, sink, cp, tbl, rows, acc)
-      end)
-
-    unless dispatched?, do: dispatch_batch!(c, sink, [], cp, tbl.qualified_display, true)
+  defp scan_table(conn, tbl, sql, deliver) do
+    stream = Postgrex.stream(conn, sql, [], max_rows: @batch)
+    count = deliver_rows(stream, tbl, deliver)
 
     Telemetry.event([:replicant, :snapshot, :table_completed], %{}, %{
       table: tbl.qualified_display,
       change_count: count
     })
+  end
 
+  @doc false
+  @spec deliver_rows(Enumerable.t(), map(), ([Change.t()], String.t(), boolean() -> :ok)) ::
+          non_neg_integer()
+  def deliver_rows(stream, tbl, deliver) do
+    count =
+      Enum.reduce(stream, 0, fn
+        %Postgrex.Result{rows: []}, count ->
+          count
+
+        %Postgrex.Result{rows: rows}, count ->
+          changes =
+            Enum.map(rows, &build_change(tbl.schema, tbl.table, tbl.col_raw, tbl.type_names, &1))
+
+          deliver.(changes, tbl.qualified_display, count == 0)
+          count + length(rows)
+      end)
+
+    if count == 0, do: deliver.([], tbl.qualified_display, true)
     count
   end
 
-  defp scan_batch(c, sink, cp, tbl, rows, {dispatched?, count}) do
-    if rows == [] do
-      {dispatched?, count}
-    else
-      changes =
-        Enum.map(rows, &build_change(tbl.schema, tbl.table, tbl.col_raw, tbl.type_names, &1))
-
-      dispatch_batch!(c, sink, changes, cp, tbl.qualified_display, not dispatched?)
-      {true, count + length(rows)}
-    end
-  end
-
-  # Deliver one batch. A sink {:error, _} rolls the read transaction back with a
-  # value-free token → the transaction returns {:error, :sink_snapshot_error}, scrubbed
-  # by do_snapshot. A sink RAISE propagates out and is scrubbed by snapshot/1's rescue.
-  defp dispatch_batch!(c, sink, changes, cp, qualified_display, first?) do
-    ctx = %{snapshot_lsn: cp, table: qualified_display, first_for_table?: first?}
+  defp dispatch_batch({sink, cp}, changes, table, first?) do
+    ctx = %{snapshot_lsn: cp, table: table, first_for_table?: first?}
 
     case sink.handle_snapshot(changes, ctx) do
       :ok -> :ok
-      {:error, _reason} -> Postgrex.rollback(c, :sink_snapshot_error)
+      {:error, _reason} -> {:error, %Error{reason: :snapshot_failed}}
     end
   end
 

@@ -14,8 +14,28 @@ Read it when choosing a start mode or implementing snapshot callbacks.
 Use `snapshot: true` to capture a point-in-time snapshot from an exported
 snapshot and stream from its consistent point. Implement
 `c:Replicant.Sink.handle_snapshot/2` and `c:Replicant.Sink.handle_snapshot_complete/1`.
-Clear the sink's table when `first_for_table?` is true to make a retried start
-safe. Persist the handoff checkpoint in the completion callback.
+Clear prior snapshot-origin rows from the sink's table when `first_for_table?`
+is true to make a retried start safe. Persist the handoff checkpoint in the
+completion callback.
+
+## Parallel point-in-time reads
+
+Use `snapshot: [readers: 3]` to read several tables at once from the same
+exported snapshot. The default is one reader and the limit is 16. Each reader
+uses one source connection under PostgreSQL's `max_connections`, in addition
+to the replication connection. Replicant closes the discovery connection
+before starting the readers.
+
+Replicant schedules tables by descending heap size. Sink calls are serial.
+Batches within a table arrive in cursor order, and batches from different
+tables can interleave. Every table gets exactly one first batch per attempt,
+including an empty batch for a zero-row table.
+
+A reader waits for its current batch to be applied before fetching again.
+At most `readers * 1_000` rows can be in flight. The handoff waits for every
+batch to be applied and every reader transaction to close.
+
+## Incremental backfill
 
 Use `snapshot: [mode: :incremental, chunk_rows: 1000]` to backfill while
 streaming. The same `handle_snapshot/2` callback receives chunks and the final

@@ -8,6 +8,10 @@ defmodule Replicant.Sink do
   logical-message deliveries. Replicant validates the required callbacks at
   startup for the configured delivery and checkpoint mode.
 
+  Point-in-time snapshot calls are serial. Batches for a given table arrive
+  in cursor order, and batches for different tables may interleave. Sinks
+  can use `first_for_table?` to identify each table's first batch.
+
   | Callback | Required when | Purpose |
   |---|---|---|
   | `c:handle_transaction/1` | Per-transaction delivery | Persist one committed transaction and return its LSN. |
@@ -143,7 +147,7 @@ defmodule Replicant.Sink do
   This callback serves BOTH snapshot modes with mode-conditional obligations
   (spec §6.1 — normative):
 
-  | Obligation | v1 (`snapshot: true`) | incremental (`snapshot: [mode: :incremental]`) |
+  | Obligation | Point-in-time (`snapshot: true` or `snapshot: [readers: n]`) | Incremental (`snapshot: [mode: :incremental]`) |
   |---|---|---|
   | Non-`:ok` return / raise | aborts + re-runs the WHOLE snapshot | halts fail-closed; resume re-delivers from the last durable chunk |
   | `first_for_table?` | true on the first batch per table, EVERY attempt — clear the table's prior SNAPSHOT-ORIGIN mirror rows, and MUST NOT clear rows the live stream (`handle_transaction/1`) applied | true on a table's first chunk of a FRESH run AND on every PK-less-table redo attempt — same snapshot-origin-only clearing obligation |
@@ -170,7 +174,8 @@ defmodule Replicant.Sink do
                  }
 
   @doc """
-  Optional. The snapshot handoff commit, called once after all batches. Durably persist
+  Optional. The snapshot handoff commit, called once after all batches have been
+  delivered and all readers have closed their source transactions. Durably persist
   `checkpoint := snapshot_lsn` and return it. Until this succeeds the checkpoint stays
   `nil`, so a crash before it re-runs the whole snapshot. A non-`{:ok, _}`
   return (or a raise/throw/exit) halts the pipeline fail-closed.

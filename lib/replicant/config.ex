@@ -11,6 +11,10 @@ defmodule Replicant.Config do
 
   Pure — no processes, no connection. `Replicant.start_link/1` (the facade) calls
   `validate/1` then `guard/1` before spawning a pipeline.
+
+  For point-in-time snapshots, use `snapshot: true` or `snapshot: [readers: n]`.
+  The reader count defaults to 1 and accepts integers from 1 to 16. Each reader
+  uses one source connection under PostgreSQL's `max_connections`.
   """
 
   alias Replicant.{CheckpointStore, Connection, Error, Identifier, Sink}
@@ -44,6 +48,8 @@ defmodule Replicant.Config do
           decoder: Replicant.Decoder.Plugin.decoder_atom()
         }
 
+  @max_snapshot_readers 16
+
   @start_option_keys [
     :connection,
     :slot_name,
@@ -70,15 +76,15 @@ defmodule Replicant.Config do
   `:invalid_identifier` (slot/publication fails the Postgres-identifier
   allowlist), `:invalid_sink` (sink is not a module exporting the two mandatory
   callbacks), `:conflicting_start_mode` (`go_forward_only: true` AND any snapshot
-  intent — `snapshot: true` OR `snapshot: [mode: :incremental]` — mutually
-  exclusive start intents), `:snapshot_unsupported` (a snapshot intent whose sink
-  is missing the required callbacks for that mode: `snapshot: true` needs both v1
-  callbacks; sink-owned `snapshot: [mode: :incremental]` needs `handle_snapshot/2`
+  intent), `:snapshot_unsupported` (a snapshot intent whose sink is missing the
+  required callbacks for that mode. Point-in-time snapshots need both v1 callbacks.
+  Sink-owned `snapshot: [mode: :incremental]` needs `handle_snapshot/2`
   + `snapshot_progress/0`), `:batch_unsupported` (`batch_delivery` is set but the
   sink does not implement `handle_batch/1`), `:messages_unsupported` (`messages: true`
   is set but the sink does not implement `handle_message/2`). A `snapshot` value
-  that is neither a boolean nor a `[mode: :incremental, ...]` keyword (or has
-  non-positive knobs) is `:config_invalid`.
+  must be a boolean, `[readers: n]`, or `[mode: :incremental, ...]` with
+  positive incremental settings. Setting `:readers` for incremental mode
+  returns `:config_invalid` with shape `"option=snapshot.readers requires point-in-time mode"`.
 
   Unknown top-level keys and duplicate Replicant keys return a value-free
   `%Error{reason: :config_invalid}` with shape `"option=unknown"` and
@@ -321,7 +327,7 @@ defmodule Replicant.Config do
     _kind, _reason -> :read_fault
   end
 
-  # snapshot: false | true (v1) | [mode: :incremental, chunk_rows: n, max_pending_chunks: m]
+  # snapshot: false | true | [readers: n] | [mode: :incremental, chunk_rows: n, max_pending_chunks: m]
   # (spec §6.5). Knobs default 1000 / 4; both positive integers. Unknown mode or any other
   # shape → :config_invalid, never a silent fallback. The drop-set cap and pacing gate are
   # DERIVED downstream (10 × chunk_rows; max_inflight_lag ÷ 2) — never user knobs.
@@ -339,9 +345,26 @@ defmodule Replicant.Config do
   end
 
   defp normalize_snapshot(opts) do
-    keys = [:mode, :chunk_rows, :max_pending_chunks]
+    keys = [:mode, :chunk_rows, :max_pending_chunks, :readers]
 
     with :ok <- validate_option_keys(opts, keys, "option=snapshot") do
+      case opts do
+        [readers: n] when is_integer(n) and n in 1..@max_snapshot_readers ->
+          {:ok, [readers: n]}
+
+        [readers: _invalid] ->
+          invalid_option("option=snapshot.readers")
+
+        _other ->
+          normalize_incremental_snapshot(opts)
+      end
+    end
+  end
+
+  defp normalize_incremental_snapshot(opts) do
+    if Keyword.get(opts, :mode) == :incremental and Keyword.has_key?(opts, :readers) do
+      invalid_option("option=snapshot.readers requires point-in-time mode")
+    else
       chunk_rows = Keyword.get(opts, :chunk_rows, 1000)
       max_pending = Keyword.get(opts, :max_pending_chunks, 4)
 
@@ -360,10 +383,13 @@ defmodule Replicant.Config do
 
   defp validate_start_mode(_gfo, _snapshot), do: :ok
 
-  # v1 requires BOTH v1 snapshot callbacks (unchanged). Sink-owned incremental requires
+  # Point-in-time requires BOTH v1 snapshot callbacks (unchanged). Sink-owned incremental requires
   # handle_snapshot/2 + snapshot_progress/0 (spec §6.1); lib mode carries progress in the
   # store, so only handle_snapshot/2 is required there. false → no snapshot → :ok.
   defp validate_snapshot_support(false, _sink, _lib?), do: :ok
+
+  defp validate_snapshot_support([readers: _count], sink, lib?),
+    do: validate_snapshot_support(true, sink, lib?)
 
   defp validate_snapshot_support(true, sink, _lib?) do
     if Sink.supports_snapshot?(sink), do: :ok, else: {:error, :snapshot_unsupported}
