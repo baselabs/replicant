@@ -370,10 +370,12 @@ defmodule Replicant.ConfigTest do
       end
 
       opts = @base ++ [sink: SnapshotCapableEmpty, snapshot: [readers: 3, unknown: 1]]
+
       assert {:error, %Error{reason: :config_invalid, shape: "option=snapshot"}} =
                Config.validate(opts)
 
       opts = @base ++ [sink: SnapshotCapableEmpty, snapshot: [readers: 3, readers: 4]]
+
       assert {:error, %Error{reason: :config_invalid, shape: "option=duplicate"}} =
                Config.validate(opts)
     end

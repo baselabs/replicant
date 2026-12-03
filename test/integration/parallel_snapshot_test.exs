@@ -146,6 +146,7 @@ defmodule Replicant.ParallelSnapshotTest do
 
   test "a mid-snapshot sink refusal halts and closes every reader", ctx do
     [_serial_slot, slot] = ctx.slots
+
     attach({:halt, slot}, [:replicant, :pipeline, :halted], fn _, _, meta, owner ->
       send(owner, {:halt, meta})
     end)
@@ -159,6 +160,7 @@ defmodule Replicant.ParallelSnapshotTest do
         send(coordinator, :persist_batch)
         assert_receive {:batch, ^coordinator, _, _}, 15_000
         send(coordinator, {:reject_batch, @rejected_value})
+
         assert_receive {:halt, %{kind: :snapshot, reason: :snapshot_failed, slot_name: ^slot}},
                        15_000
 
