@@ -171,6 +171,40 @@ defmodule Replicant.ParallelSnapshotTest do
     refute log =~ @rejected_value
   end
 
+  test "a reader whose source backend dies mid-table halts without a handoff", ctx do
+    [_serial_slot, slot] = ctx.slots
+
+    attach({:reader_halt, slot}, [:replicant, :pipeline, :halted], fn _, _, meta, owner ->
+      send(owner, {:halt, meta})
+    end)
+
+    capture_log(fn ->
+      start_pipeline(ctx, slot, 3)
+      {_first, coordinator} = first_batch(ctx, slot, 3)
+      {_connection, readers} = linked_readers(slot, coordinator)
+
+      assert [[true]] =
+               Postgrex.query!(
+                 ctx.ctrl,
+                 """
+                 SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+                 WHERE application_name = $1 AND backend_type = 'client backend'
+                   AND xact_start IS NOT NULL
+                 LIMIT 1
+                 """,
+                 [slot]
+               ).rows
+
+      send(coordinator, :persist_batch)
+      assert_reader_halt(coordinator, slot)
+
+      refute_received {:complete, _, _}
+      assert {:ok, nil} = Ledger.checkpoint()
+      PG16.wait_until(fn -> not Enum.any?(readers, &Process.alive?/1) end)
+      PG16.wait_until(fn -> source_backends(ctx.ctrl, slot) == [] end)
+    end)
+  end
+
   test "killing the exporter while the sink is blocked kills the coordinator and all readers",
        ctx do
     [_serial_slot, slot] = ctx.slots
@@ -189,6 +223,23 @@ defmodule Replicant.ParallelSnapshotTest do
     refute_received {:complete, _, _}
     assert {:ok, nil} = Ledger.checkpoint()
     PG16.wait_until(fn -> source_backends(ctx.ctrl, slot) == [] end)
+  end
+
+  # Keep accepting batches from the surviving readers until the failed one is seen.
+  defp assert_reader_halt(coordinator, slot) do
+    receive do
+      {:batch, ^coordinator, _changes, _metadata} ->
+        send(coordinator, :persist_batch)
+        assert_reader_halt(coordinator, slot)
+
+      {:halt, %{kind: :snapshot, reason: :snapshot_failed, slot_name: ^slot}} ->
+        :ok
+
+      {:complete, ^coordinator, _lsn} ->
+        flunk("snapshot handed off after a reader lost its source backend")
+    after
+      15_000 -> flunk("snapshot did not halt after a reader lost its source backend")
+    end
   end
 
   defp ledger_rows(batches) do

@@ -131,10 +131,13 @@ defmodule Replicant.Snapshotter do
     tables = table_columns(conn, args)
     names = Enum.map(tables, fn [_, _, qualified | _] -> qualified end)
 
-    # Heap size reflects current storage even before ANALYZE updates relpages.
-    # Qualified names are catalog-quoted and passed as data.
+    # Total size reflects current storage even before ANALYZE updates relpages. It
+    # includes TOAST and indexes, and sums the leaves of a partitioned table, whose
+    # root stores nothing itself. Qualified names are catalog-quoted and passed as data.
     sql = """
-    SELECT qualified, COALESCE(pg_relation_size(qualified::regclass), 0)
+    SELECT qualified,
+           COALESCE((SELECT sum(pg_total_relation_size(tree.relid))
+                     FROM pg_partition_tree(qualified::regclass) AS tree), 0)::bigint
     FROM unnest($1::text[]) AS names(qualified)
     """
 
@@ -262,6 +265,11 @@ defmodule Replicant.Snapshotter do
 
       {:DOWN, ref, :process, pid, :normal} when :erlang.map_get(pid, readers) == ref ->
         collect_batches(tables, Map.delete(readers, pid), attempt, sink, total)
+
+      # Links normally take the coordinator down with a failed reader. A sink that
+      # traps exits turns that signal into a message, so fail here instead of waiting.
+      {:DOWN, ref, :process, pid, _reason} when :erlang.map_get(pid, readers) == ref ->
+        {:error, %Error{reason: :snapshot_failed}}
     end
   end
 

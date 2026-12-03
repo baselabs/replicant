@@ -1318,10 +1318,10 @@ defmodule Replicant.Connection do
 
   def lib_go_forward_violation?(_), do: false
 
-  defguardp incremental_snapshot?(snapshot)
+  defguardp is_incremental_snapshot(snapshot)
             when is_list(snapshot) and hd(snapshot) == {:mode, :incremental}
 
-  defguardp point_in_time_snapshot?(snapshot)
+  defguardp is_point_in_time_snapshot(snapshot)
             when snapshot == true or (is_list(snapshot) and elem(hd(snapshot), 0) == :readers)
 
   defp snapshot_readers(true), do: 1
@@ -1329,7 +1329,7 @@ defmodule Replicant.Connection do
 
   @doc false
   @spec incremental?(map()) :: boolean()
-  def incremental?(%{snapshot: snapshot}) when incremental_snapshot?(snapshot), do: true
+  def incremental?(%{snapshot: snapshot}) when is_incremental_snapshot(snapshot), do: true
   def incremental?(_), do: false
 
   @doc false
@@ -2033,10 +2033,10 @@ defmodule Replicant.Connection do
   # Checkpoint UNKNOWN takes precedence over empty progress: without a known checkpoint, a fresh
   # durable slot would silently skip the unknown WAL interval before its creation LSN.
   defp begin_absent_slot(%{snapshot: s, checkpoint_state: cp_state} = state)
-       when incremental_snapshot?(s) and cp_state in [:fault, :fault_permanent],
+       when is_incremental_snapshot(s) and cp_state in [:fault, :fault_permanent],
        do: halt_checkpoint_unknown(state)
 
-  defp begin_absent_slot(%{snapshot: s} = state) when incremental_snapshot?(s) do
+  defp begin_absent_slot(%{snapshot: s} = state) when is_incremental_snapshot(s) do
     case classify_progress(read_progress(state)) do
       classification when classification in [:none, :backfill_pending] ->
         {:ok, sql} =
@@ -2060,10 +2060,10 @@ defmodule Replicant.Connection do
 
   # Slot ABSENT, checkpoint not durable (empty or fault-as-0).
   defp begin_absent_slot(%{snapshot: snapshot, checkpoint_state: :fault} = state)
-       when point_in_time_snapshot?(snapshot),
+       when is_point_in_time_snapshot(snapshot),
        do: halt_snapshot(state, :checkpoint_unreadable)
 
-  defp begin_absent_slot(%{snapshot: snapshot} = state) when point_in_time_snapshot?(snapshot),
+  defp begin_absent_slot(%{snapshot: snapshot} = state) when is_point_in_time_snapshot(snapshot),
     do: create_export_slot(state)
 
   # Slot ABSENT, checkpoint state UNKNOWN (a sink-owned checkpoint READ FAULT, §14.15 — a
@@ -2108,7 +2108,7 @@ defmodule Replicant.Connection do
   # token; :none + checkpoint present → bootstrapped-elsewhere no-op resume; :none + empty
   # checkpoint → a foreign/crashed-v1 slot → the v1 :snapshot_incomplete discipline; :fault →
   # fail-closed.
-  defp begin_present_slot(%{snapshot: s} = state) when incremental_snapshot?(s) do
+  defp begin_present_slot(%{snapshot: s} = state) when is_incremental_snapshot(s) do
     case classify_progress(read_progress(state)) do
       :complete ->
         Telemetry.event([:replicant, :connection, :slot_active], %{}, %{})
@@ -2136,11 +2136,11 @@ defmodule Replicant.Connection do
 
   # Slot PRESENT.
   defp begin_present_slot(%{snapshot: snapshot, checkpoint_state: :fault} = state)
-       when point_in_time_snapshot?(snapshot),
+       when is_point_in_time_snapshot(snapshot),
        do: halt_snapshot(state, :checkpoint_unreadable)
 
   defp begin_present_slot(%{snapshot: snapshot, checkpoint_state: :empty} = state)
-       when point_in_time_snapshot?(snapshot),
+       when is_point_in_time_snapshot(snapshot),
        do: halt_snapshot(state, :snapshot_incomplete)
 
   defp begin_present_slot(state) do
