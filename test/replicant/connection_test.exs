@@ -1380,6 +1380,23 @@ defmodule Replicant.ConnectionTest do
       assert disconnected.snapshot_worker == nil
     end
 
+    test "a streaming disconnect retires the linked incremental reader" do
+      reader = spawn_link(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> Process.exit(reader, :kill) end)
+      ref = Process.monitor(reader)
+
+      st =
+        state(
+          step: :streaming,
+          flow: Replicant.FlowControl.new(),
+          snapshot_worker: %{pid: reader, attempt: nil}
+        )
+
+      assert {:noreply, disconnected} = Connection.handle_disconnect(st)
+      assert_receive {:DOWN, ^ref, :process, ^reader, :killed}
+      assert disconnected.snapshot_worker == nil
+    end
+
     defp snapshot_state(pid, attempt) do
       state(step: :snapshotting, snapshot: true, snapshot_worker: %{pid: pid, attempt: attempt})
     end
