@@ -9,7 +9,7 @@ name: Qualification
 # The caller passes no secrets, and no job here reads one.
 # Jobs fetch dependencies, build, and generate Dialyzer PLTs without Actions caches.
 # Timeout rule for all workflows: 2x the measured green duration, rounded up to
-# whole minutes; jobs measured under 2.5 minutes get 5. Existing ceilings cap the margin.
+# whole minutes; jobs measured under 2.5 minutes get 5.
 # The new gate and receipt job use measured predecessor steps until their first green run.
 on:
   workflow_call:
@@ -66,7 +66,7 @@ jobs:
     needs: gate
     name: static (compile, Dialyzer)
     runs-on: ubuntu-24.04
-    timeout-minutes: 7 # Green run 46873109441: static before split 4m26s + 2m34s
+    timeout-minutes: 9 # Green run 46873109441: static 4m26s + 4m34s
     env:
       MIX_ENV: test
       MIX_OS_CONCURRENCY_LOCK: "0" # Remove when pinned Elixir includes the Mix build-lock fix.
@@ -223,7 +223,7 @@ jobs:
       MIX_OS_CONCURRENCY_LOCK: "0" # Remove when pinned Elixir includes the Mix build-lock fix.
     name: Reference example (docker)
     runs-on: ubuntu-24.04
-    timeout-minutes: 8 # Green run 46762247855: reference example before split 4m49s + 3m11s
+    timeout-minutes: 10 # Green run 46762247855: reference example 4m49s + 5m11s
     # A job's defaults.run replaces the workflow's, so it repeats the bash shell.
     defaults:
       run:

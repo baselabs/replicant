@@ -58,7 +58,7 @@ jobs:
   quick:
     needs: gate
     runs-on: ubuntu-24.04
-    timeout-minutes: 6 # Green run 46877943154: quick before split 5m44s + 0m16s
+    timeout-minutes: 12 # Green run 46877943154: quick 5m44s + 6m16s
     env:
       MIX_ENV: test
       MIX_OS_CONCURRENCY_LOCK: "0" # Remove when pinned Elixir includes the Mix build-lock fix.

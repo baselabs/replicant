@@ -35,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Disable the Mix build lock in CI to prevent intermittent hangs
   with the pinned Elixir version.
+- Set the Quick, static and reference-example job timeouts to twice their
+  measured green durations. The earlier ceilings left Quick about 16 seconds of margin.
 
 ## [4.0.0] - 2026-12-02
 

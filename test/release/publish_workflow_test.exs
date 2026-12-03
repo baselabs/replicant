@@ -1003,8 +1003,7 @@ defmodule Replicant.PublishWorkflowTest do
         assert job["timeout-minutes"] == String.to_integer(limit)
         assert_timeout_margin!(margin, duration, job["timeout-minutes"])
 
-        ceiling = Map.get(%{"quick" => 6, "static" => 7, "reference-example" => 8}, name, 90)
-        assert job["timeout-minutes"] == min(ceiling, max(5, div(2 * duration + 59, 60)))
+        assert job["timeout-minutes"] == max(5, div(2 * duration + 59, 60))
       end
 
       assert job["timeout-minutes"] <= 90
