@@ -27,9 +27,9 @@ to the replication connection. Replicant closes the discovery connection
 before starting the readers.
 
 Replicant schedules tables by descending heap size. Sink calls are serial.
-Batches within a table arrive in cursor order, and batches from different
-tables can interleave. Every table gets exactly one first batch per attempt,
-including an empty batch for a zero-row table.
+Batches within a table arrive in cursor order. The order between tables is
+unspecified, and their batches can interleave. Every table gets exactly one
+first batch per attempt, including an empty batch for a zero-row table.
 
 A reader waits for its current batch to be applied before fetching again.
 At most `readers * 1_000` rows can be in flight. The handoff waits for every

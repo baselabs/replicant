@@ -9,8 +9,8 @@ defmodule Replicant.Sink do
   startup for the configured delivery and checkpoint mode.
 
   Point-in-time snapshot calls are serial. Batches for a given table arrive
-  in cursor order, and batches for different tables may interleave. Sinks
-  can use `first_for_table?` to identify each table's first batch.
+  in cursor order. The order between tables is unspecified, and their batches
+  may interleave. Use `first_for_table?` to identify each table's first batch.
 
   | Callback | Required when | Purpose |
   |---|---|---|
