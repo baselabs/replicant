@@ -1522,7 +1522,9 @@ defmodule Replicant.ConnectionTest do
       assert {:noreply, ^pglogical} = Connection.handle_result(error, pglogical)
       refute_received {:cmd_halt, _, _}
 
-      assert {:noreply, %{step: :command_error_halted}} = Connection.handle_result(error, pgoutput)
+      assert {:noreply, %{step: :command_error_halted}} =
+               Connection.handle_result(error, pgoutput)
+
       assert_receive {:cmd_halt, %{}, %{attempt: 1, reason: :undefined_table}}
     end
 

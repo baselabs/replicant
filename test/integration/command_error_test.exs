@@ -128,10 +128,11 @@ defmodule Replicant.CommandErrorTest do
     end
   end
 
-  test "an incompatible publication catalog halts the real connection on the first query error", %{
-    ctrl: ctrl,
-    slot: slot
-  } do
+  test "an incompatible publication catalog halts the real connection on the first query error",
+       %{
+         ctrl: ctrl,
+         slot: slot
+       } do
     # Only this session searches the fixture schema before pg_catalog. PostgreSQL
     # rejects the real publication query because its resolved view has no pubname.
     schema = "#{slot}_catalog"
