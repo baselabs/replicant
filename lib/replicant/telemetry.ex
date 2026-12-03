@@ -26,7 +26,7 @@ defmodule Replicant.Telemetry do
   | `[:replicant, :connection, :slot_active]` | Replication starts, or the incremental snapshot starts streaming. | None | None |
   | `[:replicant, :connection, :slot_invalidated]` | Source checks or slot state prevent replication. | None | `reason` (`:failover_unsupported`, `:origin_unsupported`, `:publication_missing`, invalidation class) |
   | `[:replicant, :connection, :session_identity_rejected]` | The sink rejects the replication-session identity. | None | `reason: :session_identity_rejected` |
-  | `[:replicant, :connection, :command_error_halt]` | The pre-frame replication command exhausts its retry budget. | None | `attempt`, `max_retries`, `slot_name` |
+  | `[:replicant, :connection, :command_error_halt]` | A permanent replication query error is reported, or the pre-frame retry budget is exhausted. | None | `attempt` (one-based), `max_retries`, `slot_name`, `reason` (a fixed condition atom, or `:exhausted`) |
   | `[:replicant, :checkpoint, :advanced]` | The connection advances the acknowledgment. | None | `commit_lsn` (`kind: :idle` on the idle-advance path) |
   | `[:replicant, :checkpoint_store, :read]` | The pipeline reads its library-owned checkpoint. | None | `slot_name`, `commit_lsn` (nil on a fresh slot) |
   | `[:replicant, :checkpoint_store, :written]` | A library-owned checkpoint commits. | None | `slot_name`, `commit_lsn` |

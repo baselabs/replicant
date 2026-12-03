@@ -1445,28 +1445,85 @@ defmodule Replicant.ConnectionTest do
       :ok
     end
 
-    test "max=5: five failed connect cycles still proceed; the sixth halts and fires command_error_halt" do
+    test "a busy slot retries five times and halts on the sixth failure" do
       base = state(command_error_count: 0, max_command_retries: 5, store_retry_count: 0)
+      error = Postgrex.Error.exception(postgres: %{code: "55006"})
 
-      # Five established-then-dropped connections accumulate the counter to 5.
-      after_five =
-        Enum.reduce(1..5, base, fn _i, acc ->
-          {:noreply, acc2} = Connection.handle_disconnect(acc)
-          acc2
+      dropped =
+        Enum.reduce(1..6, base, fn attempt, committed ->
+          assert {:query, _sql, query_state} = Connection.handle_connect(committed)
+          assert {:disconnect, :query_error} = Connection.handle_result(error, query_state)
+          refute_received {:cmd_halt, _, _}
+          assert {:noreply, disconnected} = Connection.handle_disconnect(committed)
+          assert disconnected.command_error.count == attempt
+          disconnected
         end)
 
-      assert after_five.command_error.count == 5
+      assert {:noreply, ^dropped} = Connection.handle_connect(dropped)
 
-      # faults 1..5 → retry_decision(0..4, 5) = :retry → the connect still issues the recovery query.
-      assert {:query, _sql, _new} = Connection.handle_connect(after_five)
+      assert_receive {:cmd_halt, %{},
+                      %{attempt: 6, max_retries: 5, slot_name: "conn_test", reason: :exhausted}}
+    end
+
+    test "known permanent SQLSTATEs halt on the first error and leave a committed idle state" do
+      base = state(max_command_retries: 5, store_retry_count: 1)
+      assert {:query, _sql, query_state} = Connection.handle_connect(base)
+
+      for {sqlstate, reason} <- [
+            {"22023", :invalid_parameter_value},
+            {"3F000", :invalid_schema_name},
+            {"42501", :insufficient_privilege},
+            {"42601", :syntax_error},
+            {"42602", :invalid_name},
+            {"42622", :name_too_long},
+            {"42703", :undefined_column},
+            {"42704", :undefined_object},
+            {"42804", :datatype_mismatch},
+            {"42883", :undefined_function},
+            {"42939", :reserved_name},
+            {"42P01", :undefined_table}
+          ] do
+        error = Postgrex.Error.exception(postgres: %{code: sqlstate})
+        assert {:noreply, halted} = Connection.handle_result(error, query_state)
+        assert halted.command_error == base.command_error
+
+        assert_receive {:cmd_halt, %{},
+                        %{attempt: 1, max_retries: 5, slot_name: "conn_test", reason: ^reason}}
+
+        assert {:noreply, ^halted} = Connection.handle_info(:store_retry_reconnect, halted)
+        assert {:noreply, ^halted} = Connection.handle_disconnect(halted)
+        assert {:noreply, ^halted} = Connection.handle_connect(halted)
+        refute_received {:cmd_halt, _, _}
+      end
+    end
+
+    test "transient, ambiguous and absent SQLSTATEs retain the query-error disconnect" do
+      st = state(step: :create_slot)
+
+      sqlstates = ~w(
+        08003 08006 08P01 0A000 40001 40P01 42710 53100 53300 53400
+        55000 55006 55P03 57014 57P01 57P03 58P01 XX000 ZZ999
+      )
+
+      for sqlstate <- sqlstates do
+        error = Postgrex.Error.exception(postgres: %{code: sqlstate})
+        assert {:disconnect, :query_error} = Connection.handle_result(error, st)
+      end
+
+      assert {:disconnect, :query_error} = Connection.handle_result(%Postgrex.Error{}, st)
+      refute_received {:cmd_halt, _, _}
+    end
+
+    test "only the pglogical publication check interprets an undefined table as a missing extension" do
+      pgoutput = state(step: :publication_check)
+      pglogical = %{pgoutput | decoder: %{pgoutput.decoder | kind: :pglogical}}
+      error = Postgrex.Error.exception(postgres: %{code: "42P01"})
+
+      assert {:noreply, ^pglogical} = Connection.handle_result(error, pglogical)
       refute_received {:cmd_halt, _, _}
 
-      # The sixth drop → count 6 → retry_decision(5, 5) = :halt → the connect stays idle (halt).
-      {:noreply, after_six} = Connection.handle_disconnect(after_five)
-      assert after_six.command_error.count == 6
-
-      assert {:noreply, ^after_six} = Connection.handle_connect(after_six)
-      assert_receive {:cmd_halt, _meas, %{attempt: 6, max_retries: 5, slot_name: "conn_test"}}
+      assert {:noreply, %{step: :command_error_halted}} = Connection.handle_result(error, pgoutput)
+      assert_receive {:cmd_halt, %{}, %{attempt: 1, reason: :undefined_table}}
     end
 
     test "max=0: the first failed connect cycle halts-now" do
@@ -1601,6 +1658,53 @@ defmodule Replicant.ConnectionTest do
   end
 
   describe "command-error watchdog — Rule 1 (value-free halt path)" do
+    test "fast halt emits only fixed metadata even when the server includes text" do
+      sentinel = "a6b_value_sentinel"
+      st = state(step: :create_slot)
+
+      :telemetry.attach_many(
+        {__MODULE__, :a6b},
+        [[:replicant, :connection, :command_error_halt], [:replicant, :pipeline, :halted]],
+        fn event, meas, meta, pid -> send(pid, {event, meas, meta}) end,
+        self()
+      )
+
+      on_exit(fn -> :telemetry.detach({__MODULE__, :a6b}) end)
+
+      error =
+        Postgrex.Error.exception(
+          message: sentinel,
+          postgres: %{code: "42501", message: sentinel, detail: sentinel, hint: sentinel}
+        )
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:noreply, halted} = Connection.handle_result(error, st)
+          refute inspect(halted) =~ sentinel
+        end)
+
+      assert_receive {[:replicant, :connection, :command_error_halt], measures, command}
+      assert measures == %{}
+
+      assert command == %{
+               attempt: 1,
+               max_retries: 5,
+               slot_name: "conn_test",
+               reason: :insufficient_privilege
+             }
+
+      assert_receive {[:replicant, :pipeline, :halted], measures, pipeline}
+      assert measures == %{}
+
+      assert pipeline == %{
+               kind: :command_error,
+               reason: :insufficient_privilege,
+               slot_name: "conn_test"
+             }
+
+      refute log =~ sentinel
+    end
+
     test "the command-error halt path leaks no error content into telemetry or logs" do
       sentinel = "SENTINEL-#{System.unique_integer([:positive])}-secret-row-value"
 

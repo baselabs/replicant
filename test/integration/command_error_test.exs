@@ -128,6 +128,45 @@ defmodule Replicant.CommandErrorTest do
     end
   end
 
+  test "an incompatible publication catalog halts the real connection on the first query error", %{
+    ctrl: ctrl,
+    slot: slot
+  } do
+    # Only this session searches the fixture schema before pg_catalog. PostgreSQL
+    # rejects the real publication query because its resolved view has no pubname.
+    schema = "#{slot}_catalog"
+    Postgrex.query!(ctrl, "CREATE SCHEMA #{schema}", [])
+
+    on_exit(fn ->
+      Replicant.stop(slot)
+      Postgrex.query!(ctrl, "DROP VIEW IF EXISTS #{schema}.pg_publication", [])
+      Postgrex.query!(ctrl, "DROP SCHEMA #{schema}", [])
+    end)
+
+    Postgrex.query!(ctrl, "CREATE VIEW #{schema}.pg_publication AS SELECT 1 AS other", [])
+    connection = Keyword.put(PG16.pg_opts(), :parameters, search_path: "#{schema},pg_catalog")
+    attach_halt(self())
+
+    {:ok, pipeline} =
+      Replicant.start_link(
+        connection: connection,
+        slot_name: slot,
+        publication: "a6_pub",
+        sink: __MODULE__.A6Sink,
+        go_forward_only: true,
+        max_command_retries: 5
+      )
+
+    monitor = Process.monitor(pipeline)
+
+    assert_receive {:cmd_halt,
+                    %{attempt: 1, max_retries: 5, slot_name: ^slot, reason: :undefined_column}},
+                   10_000
+
+    assert_receive {:DOWN, ^monitor, :process, ^pipeline, _reason}, 10_000
+    refute_received {:cmd_halt, %{slot_name: ^slot}}
+  end
+
   defp attach_halt(pid) do
     ref = "a6-cmd-halt-#{System.unique_integer([:positive])}"
 

@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Halt on the first replication query error with a recognized permanent
+  PostgreSQL SQLSTATE. The command halt event reports a fixed reason atom.
+  Other pre-frame failures still use `max_command_retries`. See the
+  [recovery guide](documentation/how-to/recover.md#understand-the-retry-budgets).
 - Quick and qualification run the same source and declaration checks before
   compiling Replicant or starting PostgreSQL. The covering parity check verifies
   their order. Qualification verifies live test receipts after the PostgreSQL

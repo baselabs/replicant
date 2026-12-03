@@ -15,7 +15,7 @@ from its durable checkpoint. A permanent halt requires an explicit restart.
 | `[:replicant, :sink, :failed]` | Sink callback fails. | Restore the destination and confirm the durable checkpoint. |
 | `:buffer_limit_exceeded` | Retained transaction payload exceeds the budget. | Reduce transaction size, enable pgoutput streaming with spill, or raise `max_inflight_lag` within available memory. |
 | `[:replicant, :connection, :slot_invalidated]` | The slot is lost or the source refuses replication with the requested settings. | Check the structural reason. Recover missing source coverage or reconcile the slot with the sink before resuming. |
-| `[:replicant, :connection, :command_error_halt]` | A pre-frame replication command exhausts its connect-cycle budget. | Check available slots, active consumers and server compatibility. |
+| `[:replicant, :connection, :command_error_halt]` | A permanent replication query error occurs, or the connect-cycle budget is exhausted. | Use the reason to check privileges, source compatibility, slot capacity or active consumers. |
 | `:session_identity_rejected` | The sink vetoes the actual replication session. | Point at the intended source or verify continuity before changing the accepted identity. |
 | `:slot_origin_rejected` or `:slot_origin_unavailable` | An append sink vetoes the origin, or slot origin state is missing or malformed. | Reconcile the append log with the origin before replay. |
 | `[:replicant, :checkpoint_store, :failed]` | Retry budget expires, or a permanent store fault occurs. | Restore the store or correct its schema or configuration. |
@@ -43,10 +43,16 @@ changes the slot has already acknowledged past. Follow the
 
 ## Understand the retry budgets
 
-`max_command_retries` counts failed connection cycles before the stream
-establishes. A zero budget halts on the first qualifying fault. The first
-replication frame resets the count. A transport that never establishes a
-connection keeps retrying under the connection policy.
+An established replication session halts on the first query error with a
+recognized permanent SQLSTATE, such as insufficient privilege, invalid syntax
+or a missing catalog object. The halt event reports the fixed condition atom
+as `reason`. Correct the server configuration or privileges before restarting.
+
+Other pre-frame failures use `max_command_retries`, including busy slots,
+exhausted slot capacity and failures Postgrex handles as disconnects during
+`START_REPLICATION`. A zero budget allows no retries. The first replication
+frame resets the count, and a budget halt reports `reason: :exhausted`.
+A transport that never connects keeps retrying under the connection policy.
 
 The checkpoint store has its own `max_retries` and `retry_backoff_ms`
 options. Transient reads cause paced reconnects. Transient writes block the

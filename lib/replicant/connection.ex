@@ -95,6 +95,7 @@ defmodule Replicant.Connection do
           | :read_slot_origin
           | :snapshotting
           | :streaming
+          | :command_error_halted
 
   @type t :: %__MODULE__{
           slot_name: String.t(),
@@ -255,6 +256,8 @@ defmodule Replicant.Connection do
   end
 
   @impl true
+  def handle_connect(%{step: :command_error_halted} = state), do: {:noreply, state}
+
   def handle_connect(state) do
     # A6 chain-progress watchdog — the FIRST action, BEFORE any store read. When the accumulated
     # command-error count is over budget, halt fail-closed and STAY IDLE (do NOT issue the recovery
@@ -266,7 +269,7 @@ defmodule Replicant.Connection do
 
     if faults > 0 and
          Replicant.CheckpointStore.retry_decision(faults - 1, max_retries) == :halt do
-      halt_command_error(state)
+      halt_command_error(state, :exhausted, faults)
     else
       await_assembler(state)
     end
@@ -376,6 +379,8 @@ defmodule Replicant.Connection do
   end
 
   @impl true
+  def handle_disconnect(%{step: :command_error_halted} = state), do: {:noreply, state}
+
   def handle_disconnect(state) do
     Telemetry.event([:replicant, :connection, :disconnected], %{}, %{})
 
@@ -683,7 +688,7 @@ defmodule Replicant.Connection do
   # instead of reconnect-looping to the command-error watchdog's misleading terminal.
   def handle_result(
         %Postgrex.Error{postgres: %{code: :undefined_table}},
-        %{step: :publication_check} = state
+        %{step: :publication_check, decoder: %{kind: :pglogical}} = state
       ) do
     Telemetry.event([:replicant, :connection, :slot_invalidated], %{}, %{
       reason: :decoder_extension_missing
@@ -693,13 +698,43 @@ defmodule Replicant.Connection do
     {:noreply, state}
   end
 
-  def handle_result(%Postgrex.Error{}, _state) do
-    # A replication-command error (value-bearing message never inspected). Disconnect;
-    # auto_reconnect re-runs the connect chain.
-    {:disconnect, :query_error}
+  def handle_result(%Postgrex.Error{postgres: postgres}, state) do
+    case command_error_reason(postgres) do
+      nil ->
+        {:disconnect, :query_error}
+
+      reason ->
+        # Commit the idle step in {:noreply}. Returning {:disconnect} would make
+        # Postgrex reconnect with the previously committed state instead.
+        attempt = state.command_error.count + 1
+        halt_command_error(%{state | step: :command_error_halted}, reason, attempt)
+    end
   end
 
   def handle_result(_result, _state), do: {:disconnect, :unexpected_result}
+
+  # The same command needs corrected options, privileges, or catalog objects.
+  # SQLSTATE classes also contain recoverable conditions: slot creation races
+  # use duplicate_object (42), and PG15 standby recovery can use
+  # feature_not_supported (0A). Match only known conditions.
+  defp command_error_reason(%{code: code})
+       when code in [
+              :invalid_parameter_value,
+              :invalid_schema_name,
+              :insufficient_privilege,
+              :syntax_error,
+              :invalid_name,
+              :name_too_long,
+              :undefined_column,
+              :undefined_object,
+              :datatype_mismatch,
+              :undefined_function,
+              :reserved_name,
+              :undefined_table
+            ],
+       do: code
+
+  defp command_error_reason(_postgres), do: nil
 
   # Check configured sets before touching the slot. Both plugins can otherwise
   # stream the intersection when an expected set is missing.
@@ -963,6 +998,8 @@ defmodule Replicant.Connection do
   def handle_data(_other, state), do: {:noreply, state}
 
   @impl true
+  def handle_info(_message, %{step: :command_error_halted} = state), do: {:noreply, state}
+
   def handle_info(
         {:stream_retired, token},
         %{flow: %{reconnect_barrier: token}} = state
@@ -1335,20 +1372,17 @@ defmodule Replicant.Connection do
 
   # ---- private ----
 
-  # A6 command-error watchdog exhaustion: the pre-frame replication-command livelock has burned its
-  # budget (N failed connect cycles with no replication frame in between). Halt fail-closed and STAY
-  # IDLE (mirror halt_store_permanent) — do NOT issue the recovery query, so auto_reconnect cannot
-  # re-spin the connect chain into the same fault until the async teardown lands. The event is
-  # VALUE-FREE (Rule 1): only the count / budget / slot — never any error content (the
-  # `%Postgrex.Error{}` is discarded at handle_result, never carried here).
-  defp halt_command_error(state) do
+  # Both command halt paths stay idle while asynchronous pipeline teardown runs.
+  # Only a fixed reason atom reaches the event and supervisor.
+  defp halt_command_error(state, reason, attempt) do
     Telemetry.event([:replicant, :connection, :command_error_halt], %{}, %{
-      attempt: state.command_error.count,
+      attempt: attempt,
       max_retries: state.command_error.max_retries,
-      slot_name: state.slot_name
+      slot_name: state.slot_name,
+      reason: reason
     })
 
-    Replicant.Supervisor.halt(state.slot_name, {:command_error, :exhausted})
+    Replicant.Supervisor.halt(state.slot_name, {:command_error, reason})
     {:noreply, state}
   end
 
