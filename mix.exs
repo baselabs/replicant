@@ -55,6 +55,7 @@ defmodule Replicant.MixProject do
       {:decimal, "~> 3.1"},
       {:jason, "~> 1.4"},
       {:telemetry, "~> 1.0"},
+      {:telemetry_metrics, "~> 1.0", optional: true},
       # ReplicationConnection substrate. Postgrex 0.23 is the floor for clearing
       # password/SSL options after connect and handling async messages during
       # replication startup. Its decimal requirement accepts our 3.x dependency.

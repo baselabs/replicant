@@ -101,6 +101,12 @@
         "optional": false,
         "requirement": "~> 1.0",
         "repository": "hexpm"
+      },
+      "telemetry_metrics": {
+        "app": "telemetry_metrics",
+        "optional": true,
+        "requirement": "~> 1.0",
+        "repository": "hexpm"
       }
     }
   }

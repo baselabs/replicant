@@ -5,7 +5,83 @@
 defmodule Replicant.TelemetryTest do
   use ExUnit.Case, async: true
 
+  alias Elixir.Telemetry.Metrics.{ConsoleReporter, Counter, LastValue, Summary}
   alias Replicant.Telemetry
+
+  describe "metrics/0" do
+    test "defines a counter for every pipeline event emitted in lib" do
+      source_events =
+        "../../lib/**/*.ex"
+        |> Path.expand(__DIR__)
+        |> Path.wildcard()
+        |> Enum.flat_map(&emitted_events/1)
+        |> MapSet.new()
+
+      metrics = Telemetry.metrics()
+      counters = Enum.filter(metrics, &match?(%Counter{}, &1))
+
+      assert MapSet.new(metrics, & &1.event_name) == source_events
+      assert MapSet.new(counters, & &1.event_name) == source_events
+      assert length(counters) == MapSet.size(source_events)
+    end
+
+    test "returns reporter definitions with unique names and bounded tags" do
+      metrics = Telemetry.metrics()
+      names = Enum.map(metrics, & &1.name)
+      assert names == Enum.uniq(names)
+
+      for metric <- metrics do
+        assert metric.__struct__ in [Counter, LastValue, Summary]
+        assert Enum.drop(metric.name, -1) == metric.event_name
+        assert is_list(metric.tags)
+        assert metric.tags -- [:kind, :reason, :slot_name, :transactional] == []
+      end
+    end
+
+    test "counts empty events and extracts numeric observations from both event maps" do
+      metrics = Map.new(Telemetry.metrics(), &{&1.name, &1})
+      disconnected = Map.fetch!(metrics, [:replicant, :connection, :disconnected, :count])
+      assert disconnected.measurement.(%{}) == 1
+
+      health = Map.fetch!(metrics, [:replicant, :connection, :health, :duration])
+      assert %LastValue{
+               measurement: :duration,
+               unit: :millisecond,
+               tags: [:slot_name]
+             } = health
+
+      message_size = Map.fetch!(metrics, [:replicant, :message, :received, :byte_size])
+      assert %Summary{unit: :byte, tags: [:transactional]} = message_size
+      assert message_size.measurement.(%{}, %{byte_size: 64, transactional: false}) == 64
+
+      failure = Map.fetch!(metrics, [:replicant, :checkpoint_store, :failed, :sink_duration])
+      assert %Summary{measurement: :duration, unit: :millisecond} = failure
+    end
+
+    test "starts the console reporter with the default definitions" do
+      reporter = {ConsoleReporter, metrics: Telemetry.metrics()}
+      assert is_pid(start_supervised!(reporter))
+    end
+  end
+
+  defp emitted_events(path) do
+    ast = path |> File.read!() |> Code.string_to_quoted!(file: path)
+
+    {_, events} =
+      Macro.prewalk(ast, [], fn
+        {{:., _, [{:__aliases__, _, module}, :event]}, location, [name, _, _]} = node, events
+        when module in [[:Telemetry], [:Replicant, :Telemetry]] ->
+          assert is_list(name) and Enum.all?(name, &is_atom/1),
+                 "expected a literal event name at #{path}:#{location[:line]}"
+
+          {node, [name | events]}
+
+        node, events ->
+          {node, events}
+      end)
+
+    events
+  end
 
   test "allowed_meta_keys/0 returns the CDC structure-only set (incl. :kind)" do
     keys = Telemetry.allowed_meta_keys() |> MapSet.new()

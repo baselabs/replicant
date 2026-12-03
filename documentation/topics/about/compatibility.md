@@ -23,6 +23,7 @@ admitted by the library.
 | Decimal | `~> 3.1` | 3.1.0 | Casts PostgreSQL numeric and supported money values. |
 | Jason | `~> 1.4` | 1.4.0 | Decodes JSON and JSONB. |
 | Telemetry | `~> 1.0` | 1.0.0 | Emits structure-only events and spans. |
+| Telemetry.Metrics (optional) | `~> 1.0` | 1.0.0 | Supplies reporter definitions. Add `{:telemetry_metrics, "~> 1.0"}` to your application's dependencies to use them. |
 
 Use `Replicant.supported_server_version?/1` with an integer
 `server_version_num` when admitting a source. Replicant applies the same check

@@ -32,7 +32,7 @@ defmodule Replicant.Telemetry do
   | `[:replicant, :checkpoint_store, :written]` | A library-owned checkpoint commits. | None | `slot_name`, `commit_lsn` |
   | `[:replicant, :checkpoint_store, :batch_flushed]` | A batched checkpoint window flushes. | None | `slot_name`, `change_count`, `byte_size` (LSN span), `reason` (includes `:max_buffer_bytes`) |
   | `[:replicant, :checkpoint_store, :retrying]` | A transient store fault triggers a retry. | None | `slot_name`, `attempt`, `max_retries` |
-  | `[:replicant, :checkpoint_store, :failed]` | A permanent or exhausted store fault halts delivery. | `duration` on individual checkpoint write failure | `slot_name`, `reason` |
+  | `[:replicant, :checkpoint_store, :failed]` | A permanent or exhausted store fault halts delivery. | `duration` of the sink call preceding an individual checkpoint write failure | `slot_name`, `reason` |
   | `[:replicant, :transaction, :assembled]` | A committed transaction is ready for delivery. | None | `commit_lsn`, `change_count`, `byte_size`, `lag_ms` |
   | `[:replicant, :sink, :committed]` | The sink successfully applies a transaction. | `duration` | `commit_lsn` |
   | `[:replicant, :sink, :batch_committed]` | The sink successfully applies an atomic batch. | `duration` | `commit_lsn`, `change_count`, `reason` |
@@ -92,6 +92,151 @@ defmodule Replicant.Telemetry do
 
   @allowed_meta_keys Map.keys(@meta_shapes)
   @allowed_measurement_keys Map.keys(@measurement_shapes)
+
+  @doc """
+  Returns default `Telemetry.Metrics` definitions for Replicant's pipeline events.
+
+  Counters count event occurrences. Summaries describe observed durations and sizes.
+  Last values retain the most recent observation for a slot until another event updates it.
+  Add `:telemetry_metrics` to the host application's dependencies before compiling Replicant.
+  See the [recovery guide](recover.html#report-pipeline-metrics) for reporter setup.
+  """
+  if Code.ensure_loaded?(Telemetry.Metrics) do
+    alias Telemetry.Metrics
+
+    @spec metrics() :: [Metrics.t()]
+    def metrics do
+      [
+        count("replicant.pipeline.halted.count"),
+        count("replicant.connection.connected.count", [:kind]),
+        count("replicant.connection.disconnected.count"),
+        count("replicant.connection.health.count", [:slot_name]),
+        Metrics.last_value("replicant.connection.health.duration",
+          unit: :millisecond,
+          tags: [:slot_name]
+        ),
+        count("replicant.connection.receive_timeout.count", [:slot_name]),
+        Metrics.summary("replicant.connection.receive_timeout.duration", unit: :millisecond),
+        count("replicant.connection.slot_release_wait.count", [:slot_name]),
+        Metrics.last_value("replicant.connection.slot_release_wait.duration",
+          unit: :millisecond,
+          tags: [:slot_name]
+        ),
+        count("replicant.connection.paused.count", [:slot_name]),
+        Metrics.summary("replicant.connection.paused.byte_size", unit: :byte),
+        Metrics.summary("replicant.connection.paused.change_count"),
+        count("replicant.connection.resumed.count", [:slot_name]),
+        Metrics.summary("replicant.connection.resumed.byte_size", unit: :byte),
+        Metrics.summary("replicant.connection.resumed.change_count"),
+        Metrics.summary("replicant.connection.resumed.duration", unit: :millisecond),
+        count("replicant.connection.stalled.count", [:slot_name]),
+        Metrics.last_value("replicant.connection.stalled.byte_size",
+          unit: :byte,
+          tags: [:slot_name]
+        ),
+        Metrics.last_value("replicant.connection.stalled.change_count", tags: [:slot_name]),
+        Metrics.last_value("replicant.connection.stalled.duration",
+          unit: :millisecond,
+          tags: [:slot_name]
+        ),
+        count("replicant.buffer.exhausted.count"),
+        Metrics.summary("replicant.buffer.exhausted.byte_size", unit: :byte),
+        count("replicant.connection.slot_active.count"),
+        count("replicant.connection.slot_invalidated.count", [:reason]),
+        count("replicant.connection.session_identity_rejected.count"),
+        count("replicant.connection.command_error_halt.count", [:reason, :slot_name]),
+        count("replicant.checkpoint.advanced.count"),
+        count("replicant.checkpoint_store.read.count"),
+        count("replicant.checkpoint_store.written.count"),
+        count("replicant.checkpoint_store.batch_flushed.count"),
+        Metrics.summary("replicant.checkpoint_store.batch_flushed.byte_size",
+          measurement: metadata_measurement(:byte_size),
+          unit: :byte
+        ),
+        Metrics.summary("replicant.checkpoint_store.batch_flushed.transaction_count",
+          measurement: metadata_measurement(:change_count)
+        ),
+        count("replicant.checkpoint_store.retrying.count"),
+        count("replicant.checkpoint_store.failed.count"),
+        Metrics.summary("replicant.checkpoint_store.failed.sink_duration",
+          measurement: :duration,
+          unit: :millisecond
+        ),
+        count("replicant.transaction.assembled.count"),
+        Metrics.summary("replicant.transaction.assembled.change_count",
+          measurement: metadata_measurement(:change_count)
+        ),
+        Metrics.summary("replicant.transaction.assembled.byte_size",
+          measurement: metadata_measurement(:byte_size),
+          unit: :byte
+        ),
+        Metrics.summary("replicant.transaction.assembled.lag_ms",
+          measurement: metadata_measurement(:lag_ms),
+          unit: :millisecond
+        ),
+        count("replicant.sink.committed.count"),
+        Metrics.summary("replicant.sink.committed.duration", unit: :millisecond),
+        count("replicant.sink.batch_committed.count"),
+        Metrics.summary("replicant.sink.batch_committed.duration", unit: :millisecond),
+        Metrics.summary("replicant.sink.batch_committed.transaction_count",
+          measurement: metadata_measurement(:change_count)
+        ),
+        count("replicant.sink.failed.count", [:reason]),
+        Metrics.summary("replicant.sink.failed.duration", unit: :millisecond),
+        count("replicant.message.received.count", [:transactional]),
+        Metrics.summary("replicant.message.received.byte_size",
+          measurement: metadata_measurement(:byte_size),
+          unit: :byte,
+          tags: [:transactional]
+        ),
+        count("replicant.schema_change.additive.count"),
+        count("replicant.schema_change.halted.count"),
+        count("replicant.snapshot.started.count"),
+        count("replicant.snapshot.resumed.count"),
+        count("replicant.snapshot.table_completed.count"),
+        count("replicant.snapshot.chunk_completed.count"),
+        Metrics.summary("replicant.snapshot.chunk_completed.change_count",
+          measurement: metadata_measurement(:change_count)
+        ),
+        count("replicant.snapshot.chunk_retried.count"),
+        count("replicant.snapshot.completed.count"),
+        Metrics.summary("replicant.snapshot.completed.duration", unit: :millisecond),
+        count("replicant.snapshot.failed.count"),
+        count("replicant.stream.committed.count"),
+        Metrics.summary("replicant.stream.committed.byte_size",
+          measurement: metadata_measurement(:byte_size),
+          unit: :byte
+        ),
+        Metrics.summary("replicant.stream.committed.change_count",
+          measurement: metadata_measurement(:change_count)
+        ),
+        count("replicant.stream.aborted.count"),
+        count("replicant.stream.spilled.count"),
+        Metrics.summary("replicant.stream.spilled.byte_size",
+          measurement: metadata_measurement(:byte_size),
+          unit: :byte
+        ),
+        count("replicant.stream.spill_exhausted.count"),
+        Metrics.summary("replicant.stream.spill_exhausted.byte_size",
+          measurement: metadata_measurement(:byte_size),
+          unit: :byte
+        )
+      ]
+    end
+
+    defp count(name, tags \\ []) do
+      Metrics.counter(name, measurement: fn _measurements -> 1 end, tags: tags)
+    end
+
+    defp metadata_measurement(key) do
+      fn _measurements, metadata -> Map.get(metadata, key) end
+    end
+  else
+    @spec metrics() :: no_return()
+    def metrics do
+      raise "Replicant.Telemetry.metrics/0 requires the :telemetry_metrics dependency"
+    end
+  end
 
   @doc "The permitted span/event metadata keys."
   @spec allowed_meta_keys() :: [atom()]

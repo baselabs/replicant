@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Expose `Replicant.Telemetry.metrics/0` with default counters, summaries and
+  last values for pipeline events. See [reporter setup](documentation/how-to/recover.md#report-pipeline-metrics).
+
 ### Changed
 
 - Halt on the first replication query error with a recognized permanent

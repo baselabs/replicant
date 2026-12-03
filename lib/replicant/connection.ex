@@ -1021,7 +1021,11 @@ defmodule Replicant.Connection do
 
     if flow.paused and FlowControl.drained?(flow, state.max_inflight_lag) do
       cancel_feedback(flow)
-      flow_event(:resumed, state)
+
+      Telemetry.event([:replicant, :connection, :resumed], flow_measurements(flow), %{
+        slot_name: state.slot_name
+      })
+
       {:resume, arm_health(%{state | flow: %{flow | paused: false, timer: nil, paused_at: nil}})}
     else
       {:noreply, state}
@@ -1533,7 +1537,10 @@ defmodule Replicant.Connection do
         if FlowControl.full?(state.flow, state.max_inflight_lag) do
           flow = pause_flow(state.flow)
           state = %{state | flow: flow}
-          flow_event(:paused, state)
+
+          Telemetry.event([:replicant, :connection, :paused], flow_measurements(flow), %{
+            slot_name: state.slot_name
+          })
 
           {:pause, [encode_status_update(state.checkpoint_lsn)],
            %{state | flow: schedule_feedback(flow)}}
@@ -1712,20 +1719,16 @@ defmodule Replicant.Connection do
     %{flow | timer: {timer, token}}
   end
 
-  defp flow_event(event, state) do
-    Telemetry.event(
-      [:replicant, :connection, event],
-      %{
-        byte_size: FlowControl.queued_bytes(state.flow),
-        change_count: FlowControl.queued_messages(state.flow),
-        duration:
-          if(state.flow.paused_at,
-            do: max(System.monotonic_time(:millisecond) - state.flow.paused_at, 0),
-            else: 0
-          )
-      },
-      %{slot_name: state.slot_name}
-    )
+  defp flow_measurements(flow) do
+    %{
+      byte_size: FlowControl.queued_bytes(flow),
+      change_count: FlowControl.queued_messages(flow),
+      duration:
+        if(flow.paused_at,
+          do: max(System.monotonic_time(:millisecond) - flow.paused_at, 0),
+          else: 0
+        )
+    }
   end
 
   defp cancel_feedback(%{timer: nil}), do: :ok
