@@ -207,6 +207,24 @@ defmodule Replicant.SnapshotWindowTest do
     assert Enum.map(kept, & &1.record["id"]) == [2]
   end
 
+  test "an UPDATE whose new image omits an unchanged TOASTed key tracks the old key without a discard" do
+    chunk = chunk("orders", [1, 2], 1_000)
+    w = W.new(epoch: 1, drop_cap: 100, max_pending: 4) |> W.open_window(chunk.qualified)
+    {w, :ok} = W.add_chunk(w, chunk)
+
+    update = %{
+      change("orders", 2)
+      | old_record: %{"id" => 2},
+        record: %{"v" => 1},
+        unchanged: ["id"]
+    }
+
+    {w, []} = W.track_capped(w, [update])
+    refute W.discarded?(w, chunk.qualified)
+    assert {:apply, kept, _chunk, _w} = W.pop_ready(W.set_frontier(w, 1, chunk.hw))
+    assert Enum.map(kept, & &1.record["id"]) == [1]
+  end
+
   test "a missing key taints a keyed chunk whether the stream image arrives before or after it" do
     chunk = indexed_chunk()
     delete = %{delete_change("orders", 1) | old_record: %{}}

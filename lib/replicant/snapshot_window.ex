@@ -133,8 +133,10 @@ defmodule Replicant.SnapshotWindow do
   defp change_images(%Change{op: :update, old_record: nil, record: record}),
     do: [{:unchanged_identity, record}]
 
-  defp change_images(%Change{op: :update, old_record: old, record: record}),
-    do: [{:image, old}, {:image, record}]
+  # A new image can omit an unchanged TOASTed key column; the old image already
+  # carries that key, so the new image adds nothing to track for it.
+  defp change_images(%Change{op: :update, old_record: old, record: record, unchanged: unchanged}),
+    do: [{:image, old}, {{:new_image, unchanged}, record}]
 
   defp change_images(%Change{op: :delete, old_record: old}), do: [{:image, old}]
   defp change_images(%Change{op: :truncate}), do: []
@@ -204,12 +206,23 @@ defmodule Replicant.SnapshotWindow do
       {_mode, {:ok, pk}, _identity} ->
         {:ok, put_key(entry, pk)}
 
+      {{:new_image, unchanged}, :error, _identity} ->
+        if unchanged_key?(record, pk_raw, unchanged),
+          do: {:ok, entry},
+          else: put_identity(entry, record, identity_key)
+
       {_mode, :error, _identity} ->
         put_identity(entry, record, identity_key)
     end
   end
 
   defp put_key(entry, key), do: %{entry | keys: MapSet.put(entry.keys, key)}
+
+  defp unchanged_key?(record, pk_raw, unchanged) do
+    pk_raw
+    |> Enum.reject(&Map.has_key?(record, &1))
+    |> Enum.all?(&(&1 in unchanged))
+  end
 
   defp put_identity(entry, record, identity_key) do
     case identity_tuple(record, identity_key) do
