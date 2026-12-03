@@ -1317,6 +1317,9 @@ defmodule Replicant.ConnectionTest do
 
       assert {:noreply, new_state} = Connection.handle_result(result, st)
       assert new_state.step == :snapshotting
+      assert %{pid: pid, attempt: attempt} = new_state.snapshot_worker
+      assert is_pid(pid)
+      assert is_reference(attempt)
 
       # Flush any stray {:EXIT, _, _} the linked snapshotter may have delivered.
       receive do
@@ -1326,22 +1329,59 @@ defmodule Replicant.ConnectionTest do
       end
     end
 
-    test "{:snapshot_done, lsn} starts streaming from the handoff LSN" do
-      st = state(step: :snapshotting, snapshot: true, checkpoint_lsn: 0)
+    test "the current coordinator's completion starts streaming from its handoff LSN" do
+      attempt = make_ref()
+      st = snapshot_state(self(), attempt)
 
       assert {:stream, sql, [], new_state} =
-               Connection.handle_info({:snapshot_done, 0x16E3778}, st)
+               Connection.handle_info({:snapshot_done, self(), attempt, 0x16E3778}, st)
 
       assert sql =~ "START_REPLICATION SLOT conn_test"
       assert sql =~ "0/16E3778"
       assert new_state.step == :streaming
       assert new_state.checkpoint_lsn == 0x16E3778
+      assert new_state.snapshot_worker == nil
     end
 
-    test "{:snapshot_failed, error} halts the pipeline fail-closed" do
-      st = state(step: :snapshotting, snapshot: true)
+    test "the current coordinator's failure halts the pipeline fail-closed" do
+      attempt = make_ref()
+      st = snapshot_state(self(), attempt)
       err = %Replicant.Error{reason: :snapshot_failed}
-      assert {:disconnect, :snapshot_failed} = Connection.handle_info({:snapshot_failed, err}, st)
+
+      assert {:disconnect, :snapshot_failed} =
+               Connection.handle_info({:snapshot_failed, self(), attempt, err}, st)
+    end
+
+    test "ignores completion and failure for a different coordinator or attempt" do
+      attempt = make_ref()
+      st = snapshot_state(self(), attempt)
+      retired = spawn(fn -> :ok end)
+      err = %Replicant.Error{reason: :snapshot_failed}
+
+      for {pid, ref} <- [{retired, attempt}, {self(), make_ref()}] do
+        assert {:noreply, ^st} = Connection.handle_info({:snapshot_done, pid, ref, 77}, st)
+        assert {:noreply, ^st} = Connection.handle_info({:snapshot_failed, pid, ref, err}, st)
+      end
+
+      assert {:noreply, ^st} = Connection.handle_info({:snapshot_done, 77}, st)
+      assert {:noreply, ^st} = Connection.handle_info({:snapshot_failed, err}, st)
+    end
+
+    test "disconnect waits for the linked snapshot coordinator to die" do
+      coordinator = spawn_link(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> Process.exit(coordinator, :kill) end)
+      ref = Process.monitor(coordinator)
+      st = snapshot_state(coordinator, make_ref())
+
+      assert {:noreply, disconnected} = Connection.handle_disconnect(st)
+      refute Process.alive?(coordinator)
+      assert_receive {:DOWN, ^ref, :process, ^coordinator, :killed}
+      assert disconnected.step == :disconnected
+      assert disconnected.snapshot_worker == nil
+    end
+
+    defp snapshot_state(pid, attempt) do
+      state(step: :snapshotting, snapshot: true, snapshot_worker: %{pid: pid, attempt: attempt})
     end
 
     test "the lib-mode snapshot handoff does NOT call the sink's handle_snapshot_complete/1" do
@@ -2218,10 +2258,17 @@ defmodule Replicant.ConnectionTest do
       {:ok, _} = Registry.register(Replicant.Registry, {"conn_st3", :assembler}, nil)
       # State at the snapshot-handoff point after a mid-stream reconnect during the snapshot:
       # in_stream is STALE true. The second (re)connect entry point must reset it symmetrically.
-      st = %{st_state("conn_st3", :snapshotting, true) | snapshot: true, checkpoint_lsn: 0}
+      attempt = make_ref()
+
+      st = %{
+        st_state("conn_st3", :snapshotting, true)
+        | snapshot: true,
+          snapshot_worker: %{pid: self(), attempt: attempt},
+          checkpoint_lsn: 0
+      }
 
       assert {:stream, sql, [], state} =
-               Replicant.Connection.handle_info({:snapshot_done, 0x16E3778}, st)
+               Connection.handle_info({:snapshot_done, self(), attempt, 0x16E3778}, st)
 
       assert sql =~ "proto_version '2'"
       assert state.in_stream == false
@@ -2328,11 +2375,8 @@ defmodule Replicant.ConnectionTest do
   #
   # The incremental chunk reader is spawn_link'ed to the Connection, but handle_disconnect keeps
   # the Connection alive across an auto_reconnect cycle, so the link never fires and the old reader
-  # survives. start_streaming_with_backfill therefore retires the prior reader (via this seam)
-  # BEFORE respawning, so exactly one reader ever backfills a slot. This unit test proves the
-  # retire seam; the full reconnect→respawn→exactly-one-reader chain is Task 11's marquee (see the
-  # requirement noted in the closeout).
-  describe "retire_reader/1 — retire the prior reader before a reconnect respawns a fresh one" do
+  # survives. Retire the prior reader before respawning so exactly one reader backfills a slot.
+  describe "retire_reader/1" do
     test "unlinks THEN kills a live prior reader (dead after; NO EXIT fault reaches the Connection)" do
       # Trap exits so a still-linked kill (the bug) would deliver {:EXIT, dummy, :killed} HERE —
       # this test process stands in for the Connection that spawn_link'ed the reader.
@@ -2344,24 +2388,21 @@ defmodule Replicant.ConnectionTest do
       assert Process.alive?(dummy)
 
       ref = Process.monitor(dummy)
-      returned = Connection.retire_reader(state(reader_pid: dummy))
+      returned = Connection.retire_reader(state(snapshot_worker: %{pid: dummy, attempt: nil}))
 
-      # Exactly-one-reader: the prior reader is deterministically killed (reason :killed from the
-      # untrappable Process.exit/2 :kill). RED PROOF: a no-op retire_reader (`def r(state), do: state`)
-      # never kills the dummy, so this assert_receive times out AND `refute Process.alive?` fails.
+      # A no-op retirement leaves the reader alive and never delivers this DOWN.
       assert_receive {:DOWN, ^ref, :process, ^dummy, :killed}
       refute Process.alive?(dummy)
 
-      # reader_pid cleared so start_streaming_with_backfill can thread the fresh reader in.
-      assert returned.reader_pid == nil
+      assert returned.snapshot_worker == nil
 
       # UNLINK-before-KILL: no EXIT signal reached this process. A retire that killed while still
       # linked would deliver {:EXIT, ^dummy, :killed} here and fault the real Connection.
       refute_receive {:EXIT, ^dummy, _reason}
     end
 
-    test "a nil or already-dead reader_pid is a no-op (never crashes, state unchanged)" do
-      nil_state = state(reader_pid: nil)
+    test "a nil or already-dead snapshot pid is cleared" do
+      nil_state = state(snapshot_worker: nil)
       assert Connection.retire_reader(nil_state) == nil_state
 
       dead = spawn(fn -> :ok end)
@@ -2369,9 +2410,8 @@ defmodule Replicant.ConnectionTest do
       assert_receive {:DOWN, ^ref, :process, ^dead, _}
       refute Process.alive?(dead)
 
-      # A dead pid takes the live-pid clause but the Process.alive?/1 guard makes it a no-op; the
-      # struct is returned with reader_pid cleared and no exit/unlink is attempted on the dead pid.
-      assert Connection.retire_reader(state(reader_pid: dead)).reader_pid == nil
+      st = state(snapshot_worker: %{pid: dead, attempt: nil})
+      assert Connection.retire_reader(st).snapshot_worker == nil
     end
   end
 

@@ -35,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Retire the point-in-time snapshot coordinator on replication disconnect and
+  ignore results from earlier snapshot attempts.
 - Disable the Mix build lock in CI to prevent intermittent hangs
   with the pinned Elixir version.
 - Set the Quick, static and reference-example job timeouts to twice their

@@ -111,7 +111,7 @@ defmodule Replicant.ParallelSnapshotTest do
     start_pipeline(ctx, serial_slot, 1)
     {serial, serial_coordinator} = first_batch(ctx, serial_slot, 1)
     send(serial_coordinator, :persist_batch)
-    serial = drain(serial_coordinator, [serial])
+    {serial, _} = drain(serial_coordinator, [serial])
     stop_pipeline(ctx.ctrl, serial_slot)
     Ledger.reset()
 
@@ -129,7 +129,7 @@ defmodule Replicant.ParallelSnapshotTest do
     send(coordinator, :import_snapshot)
     {first, ^coordinator} = first_batch(ctx, parallel_slot, 3)
     send(coordinator, :persist_batch)
-    parallel = drain(coordinator, [first])
+    {parallel, _} = drain(coordinator, [first])
 
     assert ledger_rows(serial) == ledger_rows(parallel)
     assert_snapshot_ledger(ctx, serial)
@@ -225,6 +225,117 @@ defmodule Replicant.ParallelSnapshotTest do
     PG16.wait_until(fn -> source_backends(ctx.ctrl, slot) == [] end)
   end
 
+  test "a terminated exporter resumes from the completed handoff when the slot remains", ctx do
+    [_serial_slot, slot] = ctx.slots
+    {first, coordinator, connection} = terminate_exporter(ctx, slot)
+    lsn = finish_disconnected_snapshot(ctx, slot, coordinator, first)
+
+    assert [{^connection, _}] = Registry.lookup(Replicant.Registry, {slot, :connection})
+    assert {:ok, ^lsn} = Ledger.checkpoint()
+
+    [{table, _} | _] = ctx.tables
+    insert(ctx.ctrl, table, @boundary_id)
+    assert_receive {:stream, [%{op: :insert, table: ^table}]}, 15_000
+    refute_received {:batch, _, _, _}
+    refute_received {:complete, _, _}
+  end
+
+  test "a terminated exporter halts when the slot is dropped before the completed handoff",
+       ctx do
+    [_serial_slot, slot] = ctx.slots
+    {first, coordinator, _connection} = terminate_exporter(ctx, slot)
+
+    attach({:missing_slot, slot}, [:replicant, :pipeline, :halted], fn _, _, meta, owner ->
+      send(owner, {:halt, meta})
+    end)
+
+    Postgrex.query!(ctx.ctrl, "SELECT pg_drop_replication_slot($1)", [slot])
+    lsn = finish_disconnected_snapshot(ctx, slot, coordinator, first)
+
+    assert_receive {:halt,
+                    %{kind: :data_gap, reason: :slot_missing_with_checkpoint, slot_name: ^slot}},
+                   15_000
+
+    assert {:ok, ^lsn} = Ledger.checkpoint()
+    refute_received {:batch, _, _, _}
+    refute_received {:complete, _, _}
+  end
+
+  test "ignores foreign snapshot results while the current coordinator delivers", ctx do
+    [_serial_slot, slot] = ctx.slots
+    start_pipeline(ctx, slot, 3)
+    {_first, coordinator} = first_batch(ctx, slot, 3)
+    {connection, _readers} = linked_readers(slot, coordinator)
+    watch_connection(slot, connection, :slot_active)
+
+    attach({:foreign_result, slot}, [:replicant, :pipeline, :halted], fn _, _, meta, owner ->
+      send(owner, {:halt, meta})
+    end)
+
+    stale = make_ref()
+    error = %Replicant.Error{reason: :snapshot_failed}
+    send(connection, {:snapshot_done, self(), stale, 1})
+    send(connection, {:snapshot_failed, coordinator, stale, error})
+    send(connection, {:snapshot_done, 1})
+    send(connection, {:snapshot_failed, error})
+
+    send(coordinator, :persist_batch)
+    assert_receive {:batch, ^coordinator, changes, meta}, 15_000
+    refute_receive {:connection_event, :slot_active}
+    refute_received {:halt, %{slot_name: ^slot}}
+    assert {:ok, nil} = Ledger.checkpoint()
+
+    send(coordinator, :persist_batch)
+    assert {_, lsn} = drain(coordinator, [{changes, meta}])
+    assert lsn == meta.snapshot_lsn
+    assert_receive {:connection_event, :slot_active}, 15_000
+  end
+
+  defp terminate_exporter(ctx, slot) do
+    start_pipeline(ctx, slot, 3)
+    {first, coordinator} = first_batch(ctx, slot, 3)
+    {connection, _readers} = linked_readers(slot, coordinator)
+    watch_connection(slot, connection, :disconnected)
+    watch_connection(slot, connection, :connected)
+
+    assert [[pid, true]] =
+             Postgrex.query!(
+               ctx.ctrl,
+               """
+               SELECT pid, pg_terminate_backend(pid) FROM pg_stat_activity
+               WHERE application_name = $1 AND backend_type = 'walsender'
+               """,
+               [slot]
+             ).rows
+
+    PG16.wait_until(fn ->
+      Postgrex.query!(ctx.ctrl, "SELECT 1 FROM pg_stat_activity WHERE pid = $1", [pid]).rows == []
+    end)
+
+    {first, coordinator, connection}
+  end
+
+  defp finish_disconnected_snapshot(ctx, slot, coordinator, first) do
+    {_changes, %{snapshot_lsn: expected_lsn}} = first
+    ref = Process.monitor(coordinator)
+
+    # Postgrex 0.23 keeps the exporter socket passive after the slot creation query.
+    # START_REPLICATION is the next command and observes that the walsender is gone.
+    send(coordinator, :persist_batch)
+    assert {_, ^expected_lsn} = drain(coordinator, [first])
+    assert_receive {:connection_event, :disconnected}, 15_000
+    assert_receive {:connection_event, :connected}, 15_000
+    assert_receive {:DOWN, ^ref, :process, ^coordinator, :normal}, 15_000
+    PG16.wait_until(fn -> source_backends(ctx.ctrl, slot) == [] end)
+    expected_lsn
+  end
+
+  defp watch_connection(slot, connection, event) do
+    attach({event, slot}, [:replicant, :connection, event], fn _, _, _, owner ->
+      if self() == connection, do: send(owner, {:connection_event, event})
+    end)
+  end
+
   # Keep accepting batches from the surviving readers until the failed one is seen.
   defp assert_reader_halt(coordinator, slot) do
     receive do
@@ -289,8 +400,8 @@ defmodule Replicant.ParallelSnapshotTest do
         send(coordinator, :persist_batch)
         drain(coordinator, [{changes, metadata} | entries])
 
-      {:complete, ^coordinator, _lsn} ->
-        Enum.reverse(entries)
+      {:complete, ^coordinator, lsn} ->
+        {Enum.reverse(entries), lsn}
     after
       15_000 -> flunk("snapshot did not hand off from the batch coordinator")
     end

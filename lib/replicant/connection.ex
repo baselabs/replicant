@@ -128,7 +128,7 @@ defmodule Replicant.Connection do
           },
           frontier: %{epoch: non_neg_integer(), last_cast: non_neg_integer()},
           backfill_floor: Replicant.lsn() | nil,
-          reader_pid: pid() | nil,
+          snapshot_worker: %{pid: pid(), attempt: reference() | nil} | nil,
           step: step(),
           messages: boolean(),
           # The decoder state rides ONE map field (the 31-flat-field BEAM boundary the
@@ -179,7 +179,7 @@ defmodule Replicant.Connection do
     store_retry_count: 0,
     command_error: %{count: 0, max_retries: @default_max_command_retries, store_paced: false},
     frontier: %{epoch: 0, last_cast: 0},
-    reader_pid: nil,
+    snapshot_worker: nil,
     step: :disconnected,
     messages: false,
     decoder: @decoder_defaults
@@ -367,13 +367,6 @@ defmodule Replicant.Connection do
          # in-flight pre-reconnect frontier cast (85672f1 stale-epoch class). The per-stream
          # rate-limit anchor resets to 0 so the first frame of the new stream can cast.
          frontier: %{epoch: frontier_epoch(state), last_cast: 0},
-         # `reader_pid` is KEPT across (re)connect (LOAD-BEARING): the prior incremental reader
-         # is `spawn_link`ed to THIS Connection, which persists (handle_disconnect stays alive),
-         # so its link never fires and it survives the reconnect. Carrying the pid here lets the
-         # next `start_streaming_with_backfill` RETIRE it before respawning — exactly-one-reader
-         # ([[replicant-otp-async-lifetime-hygiene]]). Explicit (not implicit) so a future merge
-         # cannot silently clobber it back to nil and resurrect the double-reader bug.
-         reader_pid: state.reader_pid,
          step: :recovery_check
      }}
   end
@@ -382,12 +375,8 @@ defmodule Replicant.Connection do
   def handle_disconnect(%{step: :command_error_halted} = state), do: {:noreply, state}
 
   def handle_disconnect(state) do
+    state = retire_session(state)
     Telemetry.event([:replicant, :connection, :disconnected], %{}, %{})
-
-    # The cast is ordered behind this connection's outstanding WAL. The
-    # assembler retires all old buffers and timers before replying, even when
-    # the last processing credit has arrived but a batch is still pending.
-    state = retire_stream(state)
 
     # A6 watchdog increment: an ESTABLISHED-then-dropped connection is a command-fault candidate.
     # Exempt the receive watchdog disconnect and the disconnect the store-retry timer paced. The
@@ -433,11 +422,24 @@ defmodule Replicant.Connection do
     %{fresh | watchdog_recovery: flow.watchdog_recovery}
   end
 
-  defp retire_stream(%{step: :streaming, flow: %{epoch: epoch}} = state)
+  defp retire_session(%{step: :snapshotting, snapshot_worker: %{pid: pid}} = state) do
+    ref = Process.monitor(pid)
+    state = retire_reader(state)
+
+    # Only the coordinator calls the sink. Its exit also kills its linked readers.
+    receive do
+      {:DOWN, ^ref, :process, ^pid, _reason} -> state
+    end
+  end
+
+  defp retire_session(%{step: :streaming, flow: %{epoch: epoch}} = state)
        when is_reference(epoch) do
     state = retire_reader(state)
     token = make_ref()
 
+    # The cast follows the old session's outstanding WAL. The assembler
+    # retires buffers and timers before replying, including a pending batch
+    # whose last processing credit has already arrived.
     GenServer.cast(
       AssemblerServer.via(state.slot_name),
       {:retire_stream, self(), token, next_frontier_epoch(state)}
@@ -446,7 +448,7 @@ defmodule Replicant.Connection do
     %{state | flow: %{state.flow | reconnect_barrier: token}}
   end
 
-  defp retire_stream(state), do: state
+  defp retire_session(state), do: state
 
   @impl true
   def handle_result([%Postgrex.Result{} = result], %{step: :identity_check} = state) do
@@ -602,29 +604,32 @@ defmodule Replicant.Connection do
   # exported snapshot name, spawn+LINK the Snapshotter to coordinate the source readers,
   # and idle in :snapshotting to hold the exported snapshot valid for every importer.
   # The link binds the snapshotter to this Connection: a pipeline teardown mid-snapshot
-  # tears the snapshotter down with it (no orphan). The handoff LSN arrives on
-  # `{:snapshot_done, lsn}` and is where streaming resumes once the snapshot lands.
+  # tears the snapshotter down with it. Only this worker and attempt can hand
+  # off to streaming.
   def handle_result(
         [%Postgrex.Result{rows: [[_slot, consistent_point, snapshot_name, _plugin]]}],
         %{step: :create_export_slot} = state
       ) do
     {:ok, cp} = Replicant.lsn_from_string(consistent_point)
+    attempt = make_ref()
 
-    Replicant.Snapshotter.start(%{
-      snapshot_name: snapshot_name,
-      readers: snapshot_readers(state.snapshot),
-      server_version_num: state.server_version_num,
-      consistent_point: cp,
-      connection: state.connection,
-      publication: state.publication,
-      tables: decoder_discovered(state),
-      replication_sets: decoder_sets(state),
-      sink: state.sink,
-      mode: if(lib_mode?(state), do: :lib, else: :sink_owned),
-      reply_to: self()
-    })
+    pid =
+      Replicant.Snapshotter.start(%{
+        snapshot_name: snapshot_name,
+        attempt: attempt,
+        readers: snapshot_readers(state.snapshot),
+        server_version_num: state.server_version_num,
+        consistent_point: cp,
+        connection: state.connection,
+        publication: state.publication,
+        tables: decoder_discovered(state),
+        replication_sets: decoder_sets(state),
+        sink: state.sink,
+        mode: if(lib_mode?(state), do: :lib, else: :sink_owned),
+        reply_to: self()
+      })
 
-    {:noreply, %{state | step: :snapshotting}}
+    {:noreply, %{state | step: :snapshotting, snapshot_worker: %{pid: pid, attempt: attempt}}}
   end
 
   # A FRESH incremental slot was created (NOEXPORT_SNAPSHOT): its consistent_point is the
@@ -1117,7 +1122,11 @@ defmodule Replicant.Connection do
   # sink does NOT own the checkpoint, so the handoff LSN is written to the store HERE,
   # ordered before streaming — a write fault halts fail-closed (the whole snapshot
   # re-runs, since the store checkpoint stays nil until the handoff lands).
-  def handle_info({:snapshot_done, lsn}, %{step: :snapshotting} = state) when is_integer(lsn) do
+  def handle_info(
+        {:snapshot_done, pid, attempt, lsn},
+        %{step: :snapshotting, snapshot_worker: %{pid: pid, attempt: attempt}} = state
+      )
+      when is_reference(attempt) and is_integer(lsn) do
     case write_snapshot_handoff(state, lsn) do
       :ok ->
         Telemetry.event([:replicant, :connection, :slot_active], %{}, %{})
@@ -1128,6 +1137,7 @@ defmodule Replicant.Connection do
         state = %{
           state
           | step: :streaming,
+            snapshot_worker: nil,
             checkpoint_lsn: lsn,
             received_lsn: lsn,
             stream_floor_lsn: nil,
@@ -1150,7 +1160,11 @@ defmodule Replicant.Connection do
     end
   end
 
-  def handle_info({:snapshot_failed, error}, %{step: :snapshotting} = state) do
+  def handle_info(
+        {:snapshot_failed, pid, attempt, error},
+        %{step: :snapshotting, snapshot_worker: %{pid: pid, attempt: attempt}} = state
+      )
+      when is_reference(attempt) do
     reason = Replicant.Snapshotter.snapshot_error(error).reason
     Replicant.Supervisor.halt(state.slot_name, {:snapshot, reason})
     {:disconnect, reason}
@@ -1333,25 +1347,16 @@ defmodule Replicant.Connection do
   def incremental?(_), do: false
 
   @doc false
-  # Retire any prior incremental chunk reader before a reconnect respawns a fresh one, so the
-  # slot is served by EXACTLY ONE reader (spec §8). The reader is `spawn_link`ed to this
-  # Connection, but `handle_disconnect` keeps the Connection ALIVE across an `auto_reconnect`
-  # cycle — so the link never fires and the old reader survives the reconnect. A second reader
-  # spawned by `start_streaming_with_backfill` would then concurrently backfill the same slot
-  # and double-deliver chunks ([[replicant-otp-async-lifetime-hygiene]]: an async primitive whose
-  # lifetime is not bound to the state it serves survives reconnect and acts stale).
-  #
-  # UNLINK BEFORE KILL: the `spawn_link` link is bidirectional, so killing a still-linked reader
-  # would deliver its `:kill` EXIT back to this Connection and fault it. Unlink first, then kill.
-  # A dead or nil `reader_pid` is a no-op. Clears `reader_pid` (the caller threads in the fresh one).
+  # Postgrex retains this process across reconnects. Unlink before killing the
+  # worker so its exit cannot take down the Connection.
   @spec retire_reader(t()) :: t()
-  def retire_reader(%__MODULE__{reader_pid: pid} = state) when is_pid(pid) do
+  def retire_reader(%__MODULE__{snapshot_worker: %{pid: pid}} = state) do
     if Process.alive?(pid) do
       Process.unlink(pid)
       Process.exit(pid, :kill)
     end
 
-    %{state | reader_pid: nil}
+    %{state | snapshot_worker: nil}
   end
 
   def retire_reader(state), do: state
@@ -1870,8 +1875,8 @@ defmodule Replicant.Connection do
         :infinity
       )
 
-    reader_pid = Incremental.start(incremental_args(state, sp))
-    stream_now(%{state | reader_pid: reader_pid})
+    pid = Incremental.start(incremental_args(state, sp))
+    stream_now(%{state | snapshot_worker: %{pid: pid, attempt: nil}})
   end
 
   @doc false

@@ -128,8 +128,8 @@ defmodule Replicant.CheckpointStoreSnapshotTest do
 
   # Start a lib-mode `snapshot: true` pipeline and BLOCK until the slot is active. The
   # `[:replicant, :connection, :slot_active]` event fires once the snapshot handoff has
-  # landed and streaming begins (connection.ex handle_info({:snapshot_done, _}) success
-  # branch), OR on a post-halt restart resume of a present slot. Gating on this event —
+  # landed and streaming begins, or on a post-halt restart resume of a present slot.
+  # Gating on this event —
   # not `connection_pid != nil` — avoids the race the sibling Task 11 marquee documented:
   # the Connection registers its Registry name in `init` BEFORE it connects/streams, so a
   # `connection_pid`-only wait can fire an insert into WAL AHEAD of the slot's start LSN.

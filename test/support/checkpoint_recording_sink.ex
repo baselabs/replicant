@@ -78,7 +78,7 @@ defmodule Replicant.Test.CheckpointRecordingSink do
   end
 
   # The snapshot handoff commit. In lib mode the LIBRARY owns the checkpoint (written to
-  # the CheckpointStore by the Connection on {:snapshot_done, lsn}); this sink does not
+  # the CheckpointStore by the Connection on snapshot completion); this sink does not
   # persist it. Return {:ok, lsn} to satisfy the Snapshotter's sink-owned-shape contract
   # and to complete the callback pair (`supports_snapshot?/1`). The value is ignored on
   # the lib path (Snapshotter.complete/5 :lib clause never calls this), but the callback

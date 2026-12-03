@@ -26,8 +26,8 @@ defmodule Replicant.Snapshotter do
   A Postgrex query/cursor fault — raised OR returned — can embed row/column values in its
   message. Every fault is scrubbed to a value-free `%Replicant.Error{reason:
   :snapshot_failed}` (only a structural module name kept) before the Connection is told.
-  On success it sends `{:snapshot_done, consistent_point}` after every reader
-  has closed its transaction. On failure it sends `{:snapshot_failed, %Error{}}`.
+  After every reader closes its transaction, it sends the consistent point
+  with its PID and attempt reference. Failure messages carry the same identity.
   The coordinator is linked to the replication connection, and readers are
   linked to the coordinator. Pipeline teardown also ends their work.
 
@@ -43,6 +43,7 @@ defmodule Replicant.Snapshotter do
 
   @type args :: %{
           required(:snapshot_name) => String.t(),
+          required(:attempt) => reference(),
           required(:consistent_point) => Replicant.lsn(),
           required(:connection) => keyword(),
           required(:publication) => [String.t()] | nil,
@@ -61,16 +62,16 @@ defmodule Replicant.Snapshotter do
 
   @doc false
   @spec run(args()) :: :ok
-  def run(%{reply_to: reply_to, consistent_point: cp} = args) do
+  def run(%{reply_to: reply_to, consistent_point: cp, attempt: attempt} = args) do
     Telemetry.event([:replicant, :snapshot, :started], %{}, %{commit_lsn: cp})
 
     case value_free(fn -> snapshot(args) end) do
       {:ok, lsn} ->
-        send(reply_to, {:snapshot_done, lsn})
+        send(reply_to, {:snapshot_done, self(), attempt, lsn})
 
       {:error, %Error{} = e} ->
         Telemetry.event([:replicant, :snapshot, :failed], %{}, error_metadata(e))
-        send(reply_to, {:snapshot_failed, e})
+        send(reply_to, {:snapshot_failed, self(), attempt, e})
     end
 
     :ok
@@ -158,7 +159,7 @@ defmodule Replicant.Snapshotter do
 
   defp read_tables(tables, args, sql) do
     coordinator = self()
-    attempt = make_ref()
+    attempt = args.attempt
     conn_opts = args.connection
     reader_count = Map.get(args, :readers, 1)
 
@@ -402,7 +403,7 @@ defmodule Replicant.Snapshotter do
   #
   # Sink-owned: the sink's handle_snapshot_complete/1 is the durable handoff. Lib mode:
   # the sink does NOT own the checkpoint — return {:ok, cp} and let the Connection write
-  # the store handoff on {:snapshot_done, cp} (ordered before streaming; fault → halt →
+  # the store handoff on snapshot completion (ordered before streaming; fault → halt →
   # whole re-run, since the store checkpoint stays nil until then).
   defp complete(sink, cp, total, start_mono, :sink_owned) do
     case sink.handle_snapshot_complete(cp) do

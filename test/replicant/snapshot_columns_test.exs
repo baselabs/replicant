@@ -61,11 +61,17 @@ defmodule Replicant.SnapshotColumnsUnitTest do
     handler = {__MODULE__, make_ref()}
     :telemetry.attach(handler, [:replicant, :pipeline, :halted], &__MODULE__.halted/4, self())
     on_exit(fn -> :telemetry.detach(handler) end)
+    attempt = make_ref()
+    error = %Replicant.Error{reason: :snapshot_column_list_conflict}
 
     assert {:disconnect, :snapshot_column_list_conflict} =
              Replicant.Connection.handle_info(
-               {:snapshot_failed, %Replicant.Error{reason: :snapshot_column_list_conflict}},
-               %Replicant.Connection{step: :snapshotting, slot_name: "columns_offline"}
+               {:snapshot_failed, self(), attempt, error},
+               %Replicant.Connection{
+                 step: :snapshotting,
+                 slot_name: "columns_offline",
+                 snapshot_worker: %{pid: self(), attempt: attempt}
+               }
              )
 
     assert_receive {:halted,
