@@ -15,6 +15,8 @@ defmodule Replicant.ParallelSnapshotTest do
 
   defmodule Ledger do
     @moduledoc false
+    use Agent
+
     @behaviour Replicant.Sink
 
     def start_link(owner), do: Agent.start_link(fn -> {owner, nil} end, name: __MODULE__)
