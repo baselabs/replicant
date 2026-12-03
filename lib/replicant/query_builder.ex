@@ -709,7 +709,8 @@ defmodule Replicant.QueryBuilder do
     "(SELECT DISTINCT schemaname, tablename FROM pg_publication_tables WHERE pubname = ANY($1)) p"
   end
 
-  defp explicit_key_tables(tables), do: "(VALUES #{table_values(tables)}) AS p(schemaname, tablename)"
+  defp explicit_key_tables(tables),
+    do: "(VALUES #{table_values(tables)}) AS p(schemaname, tablename)"
 
   defp replica_identity_projection do
     ", c.relreplident::text, CASE WHEN c.relreplident = 'i' THEN (" <>
