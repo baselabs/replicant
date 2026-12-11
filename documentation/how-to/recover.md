@@ -52,6 +52,10 @@ Other pre-frame failures use `max_command_retries`, including busy slots,
 exhausted slot capacity and failures Postgrex handles as disconnects during
 `START_REPLICATION`. A zero budget allows no retries. The first replication
 frame resets the count, and a budget halt reports `reason: :exhausted`.
+On exhaustion, inspect `error_class` for the last counted attempt. Replicant
+recognizes `:object_in_use`, `:too_many_connections`, `:admin_shutdown` and
+`:configuration_limit_exceeded`. Other query errors report `:other_query_error`.
+A disconnect without a command result reports `:unclassified_disconnect`.
 A transport that never connects keeps retrying under the connection policy.
 
 The checkpoint store has its own `max_retries` and `retry_backoff_ms`
