@@ -1519,7 +1519,26 @@ defmodule Replicant.ConnectionTest do
       assert {:noreply, ^dropped} = Connection.handle_connect(dropped)
 
       assert_receive {:cmd_halt, %{},
-                      %{attempt: 6, max_retries: 5, slot_name: "conn_test", reason: :exhausted}}
+                      %{
+                        attempt: 6,
+                        max_retries: 5,
+                        slot_name: "conn_test",
+                        reason: :exhausted,
+                        error_class: :object_in_use
+                      }}
+    end
+
+    test "a disconnect without a command result does not reuse a prior SQLSTATE" do
+      base = state(command_error_count: 0, max_command_retries: 1, store_retry_count: 0)
+      error = Postgrex.Error.exception(postgres: %{code: "53300"})
+      assert {:disconnect, :query_error} = Connection.handle_result(error, base)
+      assert {:noreply, first} = Connection.handle_disconnect(base)
+      assert first.command_error.last_class == :too_many_connections
+      assert {:noreply, second} = Connection.handle_disconnect(first)
+      assert {:noreply, _halted} = Connection.handle_connect(second)
+
+      assert_receive {:cmd_halt, %{},
+                      %{reason: :exhausted, error_class: :unclassified_disconnect}}
     end
 
     test "known permanent SQLSTATEs halt on the first error and leave a committed idle state" do

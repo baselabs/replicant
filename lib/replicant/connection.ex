@@ -122,6 +122,7 @@ defmodule Replicant.Connection do
           last_commit_lsn: Replicant.lsn(),
           store_retry_count: non_neg_integer(),
           command_error: %{
+            optional(:last_class) => atom(),
             count: non_neg_integer(),
             max_retries: non_neg_integer(),
             store_paced: boolean()
@@ -396,6 +397,7 @@ defmodule Replicant.Connection do
     # would need the disconnect reason threaded through state, which postgrex discards on
     # `{:disconnect}` — the marker is the best available discriminator; the residual is off-by-one
     # in the conservative direction, in a rare concurrent-outage corner.
+    class = Process.delete({__MODULE__, :command_error_class}) || :unclassified_disconnect
     ce = state.command_error
     flow = state.flow |> disarm_health() |> clear_slot_wait()
     watchdog_disconnect? = match?({:disconnect, _}, flow.watchdog_recovery)
@@ -403,7 +405,7 @@ defmodule Replicant.Connection do
     command_error =
       if ce.store_paced or watchdog_disconnect?,
         do: %{ce | store_paced: false},
-        else: %{ce | count: ce.count + 1}
+        else: Map.put(%{ce | count: ce.count + 1}, :last_class, class)
 
     cancel_feedback(flow)
     recovery = if watchdog_disconnect?, do: :reconnecting, else: flow.watchdog_recovery
@@ -707,6 +709,9 @@ defmodule Replicant.Connection do
   def handle_result(%Postgrex.Error{postgres: postgres}, state) do
     case command_error_reason(postgres) do
       nil ->
+        # Postgrex calls handle_disconnect/1 with the previously committed state.
+        # Carry only the allowlisted class across those two same-process callbacks.
+        Process.put({__MODULE__, :command_error_class}, transient_command_class(postgres))
         {:disconnect, :query_error}
 
       reason ->
@@ -741,6 +746,17 @@ defmodule Replicant.Connection do
        do: code
 
   defp command_error_reason(_postgres), do: nil
+
+  defp transient_command_class(%{code: code})
+       when code in [
+              :object_in_use,
+              :too_many_connections,
+              :admin_shutdown,
+              :configuration_limit_exceeded
+            ],
+       do: code
+
+  defp transient_command_class(_postgres), do: :other_query_error
 
   # Check configured sets before touching the slot. Both plugins can otherwise
   # stream the intersection when an expected set is missing.
@@ -1394,13 +1410,25 @@ defmodule Replicant.Connection do
   # Both command halt paths stay idle while asynchronous pipeline teardown runs.
   # Only a fixed reason atom reaches the event and supervisor.
   defp halt_command_error(state, reason, attempt) do
-    Telemetry.event([:replicant, :connection, :command_error_halt], %{}, %{
+    metadata = %{
       attempt: attempt,
       max_retries: state.command_error.max_retries,
       slot_name: state.slot_name,
       reason: reason
-    })
+    }
 
+    metadata =
+      if reason == :exhausted do
+        Map.put(
+          metadata,
+          :error_class,
+          Map.get(state.command_error, :last_class, :unclassified_disconnect)
+        )
+      else
+        metadata
+      end
+
+    Telemetry.event([:replicant, :connection, :command_error_halt], %{}, metadata)
     Replicant.Supervisor.halt(state.slot_name, {:command_error, reason})
     {:noreply, state}
   end

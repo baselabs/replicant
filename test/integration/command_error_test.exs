@@ -92,9 +92,16 @@ defmodule Replicant.CommandErrorTest do
           max_command_retries: 2
         )
 
-      # Halt fires at attempt = budget + 1 (2 recovery attempts, halt on the 3rd fault),
-      # value-free (slot_name + ints only).
-      assert_receive {:cmd_halt, %{attempt: 3, max_retries: 2, slot_name: ^slot}}, 15_000
+      # The slot limit exhausts the budget on the third failure.
+      # Only the classified PostgreSQL condition crosses the telemetry boundary.
+      assert_receive {:cmd_halt,
+                      %{
+                        attempt: 3,
+                        max_retries: 2,
+                        slot_name: ^slot,
+                        error_class: :configuration_limit_exceeded
+                      }},
+                     15_000
 
       # Stay-idle halt: the pipeline stops, does NOT keep reconnecting.
       PG16.wait_until(
